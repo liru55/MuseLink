@@ -16,4 +16,6 @@ pub mod path_guard;
 pub(crate) mod sandbox;
 pub mod search;
 pub mod storage;
+pub(crate) mod term_profile;
+pub(crate) mod term_runtime;
 pub mod token;
