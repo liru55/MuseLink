@@ -235,7 +235,7 @@ export default function SetupGuide({
       content = <>
         {readConfirmed && !desktop.desired_enabled ? <p>{t("首次试用已确认，当前连接已暂停。")}</p> : null}
         <p>{tailscale
-          ? installed ? t("在 Windows 托盘登录 Tailscale，按提示完成首次 Funnel 授权。") : t("先下载安装 Tailscale for Windows，完成后重新检测。")
+          ? installed ? t("在 Windows 托盘登录 Tailscale。入口默认只对 tailnet 内开放。") : t("先下载安装 Tailscale for Windows，完成后重新检测。")
           : installed ? t("当前使用 {0}。开启连接后会生成公网地址。", t(providerLabels[kind])) : t("先安装 Cloudflare 的 cloudflared 工具，完成后重新检测。")}</p>
         {desktop.desired_enabled && status.note !== actionError?.message ? <p className="break-words" role="status">{diagnostic(status.note)}</p> : null}
         <div className="flex flex-wrap gap-2">

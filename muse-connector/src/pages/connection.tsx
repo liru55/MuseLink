@@ -20,6 +20,7 @@ const normalize = (v: ProviderSettings): ProviderSettings => ({
   kind: v.kind,
   tunnel_id: v.kind === "cloudflare_named" ? v.tunnel_id.trim() : "",
   hostname: v.kind === "cloudflare_named" ? v.hostname.trim() : "",
+  tailscale_exposure: v.kind === "tailscale" ? (v.tailscale_exposure ?? "serve") : "serve",
 });
 const keyOf = (v: ProviderSettings) => JSON.stringify(normalize(v));
 function validate(t: Translate, v: ProviderSettings) {
@@ -50,7 +51,7 @@ export default function Connection({
 }) {
   const { t } = useLanguage();
   const { snapshot: s, busy, run } = bridge;
-  const current: ProviderSettings = s?.desktop.provider ?? { kind: "tailscale", tunnel_id: "", hostname: "" };
+  const current: ProviderSettings = s?.desktop.provider ?? { kind: "tailscale", tunnel_id: "", hostname: "", tailscale_exposure: "serve" };
   const [draft, setDraft] = useState<ProviderSettings>(current);
   const previous = useRef(current);
   const [touched, setTouched] = useState({ tunnel_id: false, hostname: false });
@@ -64,7 +65,7 @@ export default function Connection({
     const before = previous.current;
     previous.current = current;
     setDraft(value => keyOf(value) === keyOf(before) ? current : value);
-  }, [current.kind, current.tunnel_id, current.hostname]);
+  }, [current.kind, current.tunnel_id, current.hostname, current.tailscale_exposure]);
   const dirty = keyOf(draft) !== keyOf(current);
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
   if (!s) return null;
@@ -139,7 +140,7 @@ export default function Connection({
           <CardTitle>{t("连接方式")}</CardTitle>
           {dirty ? <Badge variant="outline">{t("未应用更改")}</Badge> : null}
         </div>
-        <CardDescription>{t("当前生效：{0}", t(providerLabels[current.kind]))}{current.kind === "cloudflare_named" ? " · " + current.hostname : ""}</CardDescription>
+        <CardDescription>{t("当前生效：{0}", t(providerLabels[current.kind]))}{current.kind === "cloudflare_named" ? " · " + current.hostname : current.kind === "tailscale" ? " · " + t(current.tailscale_exposure === "funnel" ? "公开互联网" : "仅 tailnet 内") : ""}</CardDescription>
       </CardHeader>
       <CardContent><form noValidate className="flex flex-col gap-5" onSubmit={event => {
         event.preventDefault();
@@ -161,8 +162,22 @@ export default function Connection({
               <SelectTrigger id="provider" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent><SelectGroup>{Object.entries(providerLabels).map(([value, label]) => <SelectItem value={value} key={value}>{t(label)}</SelectItem>)}</SelectGroup></SelectContent>
             </Select>
-            {!development ? <FieldDescription>{draft.kind === "tailscale" ? t("需要 Tailscale 已登录，并具备 Funnel 授权。") : t("需要 Cloudflare 账户下的可用域名与命名隧道。")}</FieldDescription> : null}
+            {!development ? <FieldDescription>{draft.kind === "tailscale" ? (draft.tailscale_exposure === "funnel" ? t("需要 Tailscale 已登录，并具备 Funnel 授权。") : t("需要 Tailscale 已登录。入口只对你的 tailnet 内设备可见。")) : t("需要 Cloudflare 账户下的可用域名与命名隧道。")}</FieldDescription> : null}
           </Field>
+          {draft.kind === "tailscale" ? <>
+            <Field>
+              <FieldLabel htmlFor="tailscale-exposure">{t("公开范围")}</FieldLabel>
+              <Select name="tailscale_exposure" value={draft.tailscale_exposure ?? "serve"} onValueChange={value => setDraft(v => ({ ...v, tailscale_exposure: value as ProviderSettings["tailscale_exposure"] }))}>
+                <SelectTrigger id="tailscale-exposure" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectGroup>
+                  <SelectItem value="serve">{t("仅 tailnet 内（Serve）")}</SelectItem>
+                  <SelectItem value="funnel">{t("公开互联网（Funnel）")}</SelectItem>
+                </SelectGroup></SelectContent>
+              </Select>
+              <FieldDescription>{draft.tailscale_exposure === "funnel" ? t("入口将公开到互联网，任何人都能尝试连接。") : t("推荐。入口不经过公开互联网。")}</FieldDescription>
+            </Field>
+            {draft.tailscale_exposure === "funnel" ? <Notice tone="warning" title={t("警告：入口将公开到互联网")}>{t("知道地址的任何人都可以尝试连接，令牌是唯一的屏障。仅在确实需要从 tailnet 外访问时才使用 Funnel。")}</Notice> : null}
+          </> : null}
           {draft.kind === "cloudflare_named" ? <>
             <Field data-invalid={touched.tunnel_id && !!errors.tunnel_id}>
               <FieldLabel htmlFor="tunnel-id">{t("隧道 ID 或名称")}</FieldLabel>
