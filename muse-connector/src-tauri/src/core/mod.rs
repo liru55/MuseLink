@@ -7,6 +7,7 @@ pub mod config;
 mod everything;
 pub(crate) mod exec_policy;
 pub(crate) mod exec_runtime;
+pub(crate) mod gui_runtime;
 mod handle;
 mod index_storage;
 #[cfg(windows)]
