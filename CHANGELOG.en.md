@@ -14,6 +14,9 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 ### Documentation
 - The primary README is now Japanese (`README.md`); the English version is kept as `README.en.md`. Code comments added by this fork are written in English.
 
+### Features
+- **Japanese UI localization**: Japanese is now available as a display language and is this fork's first-run default (a saved language preference is still respected). Covers all 581 UI catalog keys, the Rust-side tray menu and file dialog strings, and Japanese connection and rename briefs for Muse.
+
 ### CI / Release
 - Added a tag-triggered Release workflow (`.github/workflows/release.yml`) that builds the Windows app on `windows-latest`, packages the portable zip and NSIS installer, and publishes a GitHub Release with `SHA256SUMS.txt`. Builds are unsigned.
 

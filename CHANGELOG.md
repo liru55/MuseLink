@@ -14,6 +14,9 @@
 ### 文档
 - 主 README 改为日文版（`README.md`），英文版保留为 `README.en.md`；本 fork 新增的代码注释统一为英文。
 
+### 機能
+- **日本語 UI を追加**：表示言語に日本語を追加し、この fork では初回起動時の既定言語を日本語にした（保存済みの言語設定はそのまま尊重される）。UI カタログ全 581 キーに加え、トレイメニューやファイルダイアログなど Rust 側の文案、Muse へ渡す接続ブリーフと改名ブリーフも日本語化した。
+
 ### CI / 发布
 - 新增按标签触发的 Release 工作流（`.github/workflows/release.yml`）：在 `windows-latest` 上构建 Windows 应用，打包免安装 zip 与 NSIS 安装版，并自动创建附带 `SHA256SUMS.txt` 的 GitHub Release。构建未签名。
 
