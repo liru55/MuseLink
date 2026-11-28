@@ -8,10 +8,10 @@ use crate::core::{
     exec_runtime::{
         ApprovalDecision, ApprovalEvent, ApprovalView, AuditSink, ExecRuntime, SessionGrantView,
     },
+    search::{SearchRequest, SearchResponse},
     term_runtime::{
         CloseReason as TermCloseReason, TermApprovalView, TermRuntime, TermSessionSummary,
     },
-    search::{SearchRequest, SearchResponse},
     token,
 };
 use crate::profile::{

@@ -184,7 +184,9 @@ pub fn parse_settings(text: &str) -> Option<WtSettings> {
         _ => Vec::new(),
     };
     for item in &list {
-        let Some(obj) = item.as_object() else { continue };
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
         let text_field = |key: &str| {
             obj.get(key)
                 .and_then(|v| v.as_str())
@@ -196,10 +198,7 @@ pub fn parse_settings(text: &str) -> Option<WtSettings> {
             name: text_field("name"),
             commandline: text_field("commandline"),
             source: text_field("source"),
-            hidden: obj
-                .get("hidden")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+            hidden: obj.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false),
         });
     }
     Some(WtSettings {
@@ -226,7 +225,7 @@ fn builtin_commandline(profile: &WtProfile) -> Option<String> {
             "61c54bbd-c2c6-5271-96e7-009a87ff44bf" => return Some("powershell.exe".to_owned()),
             // Command Prompt
             "0caa0dad-35be-5f56-a8ff-afceeeaa6101" => {
-                return Some("%SystemRoot%\\System32\\cmd.exe".to_owned())
+                return Some("%SystemRoot%\\System32\\cmd.exe".to_owned());
             }
             _ => {}
         }
@@ -359,8 +358,7 @@ pub fn settings_candidates(local_app_data: &std::path::Path) -> Vec<PathBuf> {
 /// PowerShell fallback with `ShellSource::Fallback` so the caller can
 /// surface it. On non-Windows hosts this always returns the fallback.
 pub fn load_default_shell() -> ResolvedShell {
-    resolve_from_candidates(&local_app_data_candidates())
-        .unwrap_or_else(ResolvedShell::fallback)
+    resolve_from_candidates(&local_app_data_candidates()).unwrap_or_else(ResolvedShell::fallback)
 }
 
 fn local_app_data_candidates() -> Vec<PathBuf> {
@@ -490,7 +488,10 @@ mod tests {
     fn split_commandline_handles_quotes_and_args() {
         assert_eq!(
             split_commandline(r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo"#),
-            vec![r"C:\Program Files\PowerShell\7\pwsh.exe".to_string(), "-NoLogo".to_string()]
+            vec![
+                r"C:\Program Files\PowerShell\7\pwsh.exe".to_string(),
+                "-NoLogo".to_string()
+            ]
         );
         assert_eq!(split_commandline("cmd.exe"), vec!["cmd.exe".to_string()]);
         assert!(split_commandline("   ").is_empty());

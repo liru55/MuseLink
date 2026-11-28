@@ -211,14 +211,8 @@ pub(crate) fn validate_request(req: TermCreateRequest) -> Result<ValidatedTerm, 
         return Err("missing root");
     }
     let cwd_rel = req.cwd.unwrap_or_default().trim().to_owned();
-    let cols = req
-        .cols
-        .unwrap_or(DEFAULT_COLS)
-        .clamp(1, MAX_DIMENSION);
-    let rows = req
-        .rows
-        .unwrap_or(DEFAULT_ROWS)
-        .clamp(1, MAX_DIMENSION);
+    let cols = req.cols.unwrap_or(DEFAULT_COLS).clamp(1, MAX_DIMENSION);
+    let rows = req.rows.unwrap_or(DEFAULT_ROWS).clamp(1, MAX_DIMENSION);
     let shell_override = match req.shell {
         Some(raw) => {
             let trimmed = raw.trim().to_owned();
@@ -387,6 +381,7 @@ impl SessionRecord {
         } else {
             None
         };
+        let snapshot_next = snapshot.as_ref().map(|s| s.next_seq);
         let snapshot = snapshot.unwrap_or_default();
         TermSessionView {
             session_id: self.id.clone(),
@@ -401,7 +396,7 @@ impl SessionRecord {
             close_reason: self.close_reason,
             approval,
             chunks: snapshot.chunks,
-            next_seq: self.output.lock().unwrap().next_seq(),
+            next_seq: snapshot_next.unwrap_or_else(|| self.output.lock().unwrap().next_seq()),
             lost: snapshot.lost,
         }
     }
@@ -472,10 +467,14 @@ impl TermRuntime {
             return;
         }
         let weak: Weak<TermRuntime> = Arc::downgrade(self);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(20));
-            let Some(runtime) = weak.upgrade() else { return };
-            runtime.tick();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(20));
+                let Some(runtime) = weak.upgrade() else {
+                    return;
+                };
+                runtime.tick();
+            }
         });
     }
 
@@ -839,7 +838,11 @@ impl TermRuntime {
         Some(record.view(Some(snapshot)))
     }
 
-    pub fn write_input(&self, session_id: &str, bytes: &[u8]) -> Result<TermSessionView, TermIoError> {
+    pub fn write_input(
+        &self,
+        session_id: &str,
+        bytes: &[u8],
+    ) -> Result<TermSessionView, TermIoError> {
         let backend = {
             let mut state = self.state.lock().unwrap();
             self.tick_locked(&mut state, Instant::now());
@@ -861,7 +864,12 @@ impl TermRuntime {
         self.get_session(session_id).ok_or(TermIoError::NotFound)
     }
 
-    pub fn resize(&self, session_id: &str, cols: u16, rows: u16) -> Result<TermSessionView, TermIoError> {
+    pub fn resize(
+        &self,
+        session_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TermSessionView, TermIoError> {
         let cols = cols.clamp(1, MAX_DIMENSION);
         let rows = rows.clamp(1, MAX_DIMENSION);
         let backend = {
@@ -931,7 +939,11 @@ impl TermRuntime {
             backend.lock().unwrap().terminate();
         }
         let (root, cwd_rel, owner_client) = audit_info;
-        let effective_client = if client.is_empty() { &owner_client } else { client };
+        let effective_client = if client.is_empty() {
+            &owner_client
+        } else {
+            client
+        };
         self.audit(
             effective_client,
             &root,
@@ -1183,9 +1195,9 @@ mod conpty {
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-        GetExitCodeProcess, InitializeProcThreadAttributeList, PROCESS_INFORMATION,
-        PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTUPINFOEXW, TerminateProcess,
-        UpdateProcThreadAttribute, WaitForSingleObject,
+        GetExitCodeProcess, InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+        PROCESS_INFORMATION, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+        WaitForSingleObject,
     };
 
     use super::super::job::{ChildJob, JobLimits};
@@ -1446,11 +1458,7 @@ mod tests {
             Some(CloseReason::Idle)
         );
         assert_eq!(
-            lifetime_expiry(
-                start,
-                start + TERM_MAX_LIFETIME,
-                start + TERM_MAX_LIFETIME
-            ),
+            lifetime_expiry(start, start + TERM_MAX_LIFETIME, start + TERM_MAX_LIFETIME),
             Some(CloseReason::MaxLifetime)
         );
     }
@@ -1554,9 +1562,11 @@ mod tests {
         // an unknown id is a no-op, and the factory is only invoked
         // through submit (which needs an AccessRuntime, covered at
         // the API layer).
-        assert!(!runtime
-            .resolve_approval("apr_missing", ApprovalDecision::AllowOnce)
-            .unwrap());
+        assert!(
+            !runtime
+                .resolve_approval("apr_missing", ApprovalDecision::AllowOnce)
+                .unwrap()
+        );
         assert_eq!(rig.spawns.load(Ordering::SeqCst), 0);
     }
 }

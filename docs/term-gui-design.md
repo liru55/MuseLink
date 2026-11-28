@@ -56,7 +56,9 @@ MuseLink の橋に、次の2つの「手」を足す。
 ### セッションの寿命
 
 - アイドル **30分** で自動終了する。
-- 最大継続時間に上限を設ける（具体値は本実装時に定数で定め、テストで担保する）。
+- 最大継続時間は **8時間**（定数 `TERM_MAX_LIFETIME`、段階1b で確定）。
+- 寿命の判定は純粋関数 `lifetime_expiry` として切り出し、単体テストで担保する。
+  執行はランタイムのジャニタースレッド（20秒間隔）とアクセス時の prune の両方で行う。
 - PC 側の画面・トレイから強制終了できる。
 
 ### 既定シェル: Windows Terminal の既定プロファイルに従う
@@ -124,7 +126,12 @@ MuseLink の橋に、次の2つの「手」を足す。
 - **段階0**: 本ドキュメントによる設計合意（完了、2026-11-29）。
 - **段階1**: ターミナル。
   - 1a（足場）: 設定スイッチ（`terminal_enabled` / `gui_enabled`、既定オフ）、capabilities への `term` / `gui` 掲載（有効時のみ）、term エンドポイントのスタブ（無効時 403 `term_disabled`、有効時 501）。
-  - 1b（本実装）: ConPTY セッション基盤、承認フロー接続、出力チャンクと `since_seq`、リサイズ、寿命管理、監査ログ、Windows Terminal 既定プロファイル解決、Tauri 側の有効化 UI と承認ダイアログ。
+  - 1b（本実装、完了）: ConPTY セッション基盤、承認フロー接続、出力チャンクと `since_seq`、リサイズ、寿命管理、監査ログ、Windows Terminal 既定プロファイル解決、Tauri 側の有効化 UI と承認ダイアログ。
+    実装メモ: 承認基盤は ExecRuntime の部品（`AuditSink`、`ApprovalEvent`、TTL 120秒、prune-on-access の期限切れ処理）を再利用しつつ、承認ストア自体は term 専用に持つ。
+    ExecRuntime の承認は `ValidatedExec` とワーカー起動に密結合しており、直接流用すると exec の挙動を変えてしまうため。
+    term では `AllowSession` を `AllowOnce` に読み替え、セッション免除は一切作らない。
+    出力取得には任意の `wait_ms` ロングポール（上限は exec と同じ 25 秒）も付けた。
+    未検証: ConPTY 実セッションの疎通は Windows 実機 / CI での確認が必要（本開発環境では Windows バイナリを実行できない）。
 - **段階2**: GUI 操作。
   冒頭に BlueStacks 描画のスパイク確認。
   その後、セッション、スクリーンショット、`SendInput` を実装する。

@@ -37,12 +37,12 @@ use super::audit::{Audit, AuditEntry, now_iso};
 use super::config::BridgeConfig;
 use super::exec_policy::ExecRequest;
 use super::exec_runtime::{ExecJobStatus, ExecRuntime, ExecSubmitError, MAX_STATUS_WAIT_MS};
-use super::term_runtime::{
-    CloseReason as TermCloseReason, TermCreateRequest, TermIoError, TermRuntime, TermSubmitError,
-};
 use super::handle;
 use super::path_guard;
 use super::search::{SearchError, SearchRequest};
+use super::term_runtime::{
+    CloseReason as TermCloseReason, TermCreateRequest, TermIoError, TermRuntime, TermSubmitError,
+};
 use super::token;
 
 pub const VERSION: &str = "0.3"; // 协议版本，与 Python 版对齐
@@ -1335,7 +1335,10 @@ async fn agent_exec_cancel(
 // runtime is attached (unit tests, partially started service) they
 // answer 501 `term_not_implemented`.
 
-fn term_gate(state: &ApiState, parts: &axum::http::request::Parts) -> Result<Arc<TermRuntime>, Response> {
+fn term_gate(
+    state: &ApiState,
+    parts: &axum::http::request::Parts,
+) -> Result<Arc<TermRuntime>, Response> {
     if !state.terminal_enabled() {
         return Err(respond(
             state,
@@ -2392,7 +2395,9 @@ mod tests {
     async fn agent_term_session_full_flow_with_fake_backend() {
         use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
         use super::super::exec_runtime::ApprovalDecision;
-        use super::super::term_runtime::{OutputBuffer, TermBackend, TermBackendFactory, TermRuntime};
+        use super::super::term_runtime::{
+            OutputBuffer, TermBackend, TermBackendFactory, TermRuntime,
+        };
         use crate::profile::{ProfileKind, RuntimeProfile};
         use std::sync::atomic::{AtomicBool, AtomicUsize};
 
@@ -2450,15 +2455,17 @@ mod tests {
             let terminated = terminated.clone();
             let inputs = inputs.clone();
             let resizes = resizes.clone();
-            Arc::new(move |_, _, _, _, output: Arc<std::sync::Mutex<OutputBuffer>>, _| {
-                spawns.fetch_add(1, Ordering::SeqCst);
-                output.lock().unwrap().push(b"fake-ready\r\n");
-                Ok(Box::new(FakeBackend {
-                    terminated: terminated.clone(),
-                    inputs: inputs.clone(),
-                    resizes: resizes.clone(),
-                }) as Box<dyn TermBackend>)
-            })
+            Arc::new(
+                move |_, _, _, _, output: Arc<std::sync::Mutex<OutputBuffer>>, _| {
+                    spawns.fetch_add(1, Ordering::SeqCst);
+                    output.lock().unwrap().push(b"fake-ready\r\n");
+                    Ok(Box::new(FakeBackend {
+                        terminated: terminated.clone(),
+                        inputs: inputs.clone(),
+                        resizes: resizes.clone(),
+                    }) as Box<dyn TermBackend>)
+                },
+            )
         };
         let term = TermRuntime::with_factory(true, factory);
         e.state.attach_term(term.clone());
@@ -2480,9 +2487,10 @@ mod tests {
         assert_eq!(spawns.load(Ordering::SeqCst), 0);
 
         // Approve -> backend spawns, output flows.
-        assert!(term
-            .resolve_approval(&approval_id, ApprovalDecision::AllowOnce)
-            .unwrap());
+        assert!(
+            term.resolve_approval(&approval_id, ApprovalDecision::AllowOnce)
+                .unwrap()
+        );
         assert_eq!(spawns.load(Ordering::SeqCst), 1);
         let (code, body, _) = call(
             &e.app,
@@ -2544,9 +2552,10 @@ mod tests {
         assert_eq!(code, 202);
         let denied_id = body["session_id"].as_str().unwrap().to_string();
         let denied_apr = body["approval"]["id"].as_str().unwrap().to_string();
-        assert!(term
-            .resolve_approval(&denied_apr, ApprovalDecision::Deny)
-            .unwrap());
+        assert!(
+            term.resolve_approval(&denied_apr, ApprovalDecision::Deny)
+                .unwrap()
+        );
         assert_eq!(spawns.load(Ordering::SeqCst), 1);
         let (code, body, _) = call(
             &e.app,
