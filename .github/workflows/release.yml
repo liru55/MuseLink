@@ -74,6 +74,76 @@ jobs:
           Compress-Archive -Path (Join-Path $portableDir '*') -DestinationPath $zip
           Remove-Item -LiteralPath $portableDir -Recurse -Force
 
+      # --- Optional SignPath signing -------------------------------------
+      # Runs only when the repository variable SIGNPATH_ORGANIZATION_ID is
+      # set (i.e. after the SignPath Foundation application is approved and
+      # the project is configured; see SIGNPATH_SETUP.md). Until then the
+      # release stays unsigned and these steps are skipped. SignPath
+      # Foundation requires manual approval of every signing request, so a
+      # tagged release run pauses here until an approver approves it in
+      # SignPath.
+      - name: Upload unsigned installer for SignPath
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: muselink-unsigned-installer
+          path: release-assets/MuseLink-${{ steps.version.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
+
+      - name: Sign installer with SignPath
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG }}'
+          signing-policy-slug: 'release-signing'
+          artifact-configuration-slug: 'windows-installer'
+          github-artifact-id: '${{ steps.upload-unsigned-installer.outputs.artifact-id }}'
+          wait-for-completion: true
+          output-artifact-directory: 'signed-installer'
+
+      - name: Replace installer with signed copy
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -LiteralPath 'signed-installer' -Filter '*.exe' -File | Select-Object -First 1
+          if (-not $signed) { throw 'SignPath returned no signed installer.' }
+          Copy-Item -LiteralPath $signed.FullName -Destination (Join-Path $PWD "release-assets/MuseLink-${{ steps.version.outputs.version }}-windows-x64-setup.exe") -Force
+          Write-Host "Signed installer: $($signed.Name)"
+
+      - name: Upload unsigned portable zip for SignPath
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        id: upload-unsigned-portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: muselink-unsigned-portable
+          path: release-assets/MuseLink-${{ steps.version.outputs.version }}-windows-x64-portable.zip
+          if-no-files-found: error
+
+      - name: Sign portable zip with SignPath
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG }}'
+          signing-policy-slug: 'release-signing'
+          artifact-configuration-slug: 'windows-portable'
+          github-artifact-id: '${{ steps.upload-unsigned-portable.outputs.artifact-id }}'
+          wait-for-completion: true
+          output-artifact-directory: 'signed-portable'
+
+      - name: Replace portable zip with signed copy
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -LiteralPath 'signed-portable' -Filter '*.zip' -File | Select-Object -First 1
+          if (-not $signed) { throw 'SignPath returned no signed portable zip.' }
+          Copy-Item -LiteralPath $signed.FullName -Destination (Join-Path $PWD "release-assets/MuseLink-${{ steps.version.outputs.version }}-windows-x64-portable.zip") -Force
+          Write-Host "Signed portable zip: $($signed.Name)"
+
       - name: Write SHA256SUMS.txt
         shell: pwsh
         run: |
@@ -104,11 +174,11 @@ jobs:
             - トークンファイルには所有ユーザー限定の DACL を適用し、失敗時はファイルを残しません。
             - 初期状態では共有フォルダはありません。
 
-            **注意：このビルドはコード署名されていません。** Windows が発行元不明の警告を表示することがあります。ダウンロードしたファイルは `SHA256SUMS.txt` で検証してください。
+            コード署名について：SignPath 有効化済みのビルドは SignPath Foundation の証明書で署名されます（[Code signing policy](https://github.com/liru55/MuseLink/blob/cocoa/custom-on-v0.2.1/CODE_SIGNING_POLICY.md)）。有効化前のビルドは無署名で、Windows が発行元不明の警告を表示することがあります。ダウンロードしたファイルは `SHA256SUMS.txt` で検証してください。
 
             ---
 
-            Customized fork build of MuseLink (based on upstream v0.2.1): Tailscale Serve (tailnet only) by default, Funnel opt-in with a strong warning, owner-only DACL on the token file, and no folders shared by default. **These builds are unsigned**; Windows may show an unknown publisher prompt. Verify downloads against `SHA256SUMS.txt`.
+            Customized fork build of MuseLink (based on upstream v0.2.1): Tailscale Serve (tailnet only) by default, Funnel opt-in with a strong warning, owner-only DACL on the token file, and no folders shared by default. Builds with SignPath enabled are signed with a SignPath Foundation certificate (see the code signing policy in the repository); earlier builds are unsigned and Windows may show an unknown publisher prompt. Verify downloads against `SHA256SUMS.txt`.
           files: |
             release-assets/MuseLink-${{ steps.version.outputs.version }}-windows-x64-setup.exe
             release-assets/MuseLink-${{ steps.version.outputs.version }}-windows-x64-portable.zip

@@ -74,7 +74,7 @@
 | ポータブル版 | `MuseLink-<version>-windows-x64-portable.zip` をダウンロードし、アーカイブ全体を展開して `muse-connector.exe` を実行します。 |
 | インストーラ版 | `MuseLink-<version>-windows-x64-setup.exe` をダウンロードし、インストーラを実行します。 |
 
-同じ Release にある `SHA256SUMS.txt` でダウンロードしたファイルを検証できます。MuseLink の実行ファイルとインストーラは署名されていないため、Windows が発行元不明の警告を表示することがあります。
+同じ Release にある `SHA256SUMS.txt` でダウンロードしたファイルを検証できます。MuseLink の実行ファイルとインストーラは現時点では署名されていないため、Windows が発行元不明の警告を表示することがあります。署名は SignPath Foundation のオープンソース向けプログラムへ申請中で、方針は [Code signing policy](CODE_SIGNING_POLICY.md) にまとめています。
 
 ## 使い方ガイド
 

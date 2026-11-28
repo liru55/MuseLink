@@ -19,6 +19,7 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ### CI / Release
 - Added a tag-triggered Release workflow (`.github/workflows/release.yml`) that builds the Windows app on `windows-latest`, packages the portable zip and NSIS installer, and publishes a GitHub Release with `SHA256SUMS.txt`. Builds are unsigned.
+- **Code signing preparation (SignPath Foundation)**: added `CODE_SIGNING_POLICY.md` and wired optional SignPath signing steps into the Release workflow. They are skipped until the `SIGNPATH_ORGANIZATION_ID` repository variable is set, so releases stay unsigned in the meantime. Application and setup steps are documented in `SIGNPATH_SETUP.md`.
 
 ## [v0.2.1] - 2026-11-25
 

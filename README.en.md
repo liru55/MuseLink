@@ -66,7 +66,7 @@ Choose a Windows x64 build from [GitHub Releases](https://github.com/Aenvo/MuseL
 | Portable | Download `MuseLink-<version>-windows-x64-portable.zip`, extract the entire archive, and run `muse-connector.exe`. |
 | Installer | Download `MuseLink-<version>-windows-x64-setup.exe` and run the installer. |
 
-Use `SHA256SUMS.txt` from the same release to verify your download. The MuseLink executable and installer are unsigned, so Windows may show an unknown publisher prompt.
+Use `SHA256SUMS.txt` from the same release to verify your download. The MuseLink executable and installer are currently unsigned, so Windows may show an unknown publisher prompt. Signing through the SignPath Foundation open source program is being applied for; see the [Code signing policy](CODE_SIGNING_POLICY.md).
 
 ## Quick start
 

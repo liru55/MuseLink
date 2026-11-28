@@ -19,6 +19,7 @@
 
 ### CI / 发布
 - 新增按标签触发的 Release 工作流（`.github/workflows/release.yml`）：在 `windows-latest` 上构建 Windows 应用，打包免安装 zip 与 NSIS 安装版，并自动创建附带 `SHA256SUMS.txt` 的 GitHub Release。构建未签名。
+- **コード署名の準備（SignPath Foundation）**：`CODE_SIGNING_POLICY.md` を追加し、Release ワークフローに SignPath 署名ステップを組み込んだ。リポジトリ変数 `SIGNPATH_ORGANIZATION_ID` を設定するまではスキップされ、従来どおり無署名でリリースされる。申請・設定の手順は `SIGNPATH_SETUP.md` にまとめた。
 
 ## [v0.2.1] - 2026-11-25
 
