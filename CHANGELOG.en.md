@@ -4,6 +4,13 @@
 
 This changelog tracks feature updates, security hardening, and bug fixes for MuseLink, kept in sync with repository pushes and releases.
 
+## [Unreleased] - liru55 fork security customization
+
+### Security
+- **Tailscale now defaults to Serve (tailnet only)**: Funnel, which exposes the endpoint to the public internet, is now opt-in only. The Connection page gains an Exposure selector, and choosing Funnel shows a strong warning. Existing settings without an exposure value load as Serve.
+- **Owner-only DACL on the token file (Windows)**: When the token is saved, inheritance is removed and only the owning user keeps full control. If applying the ACL fails, the token file is deleted and the save fails closed.
+- **No folders shared by default**: `BridgeConfig` no longer auto-registers `Documents\MuseBridge`; nothing is shared until the user explicitly picks folders.
+
 ## [v0.2.1] - 2026-11-25
 
 ### Improvements & Added
