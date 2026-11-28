@@ -48,23 +48,34 @@ pub struct ProviderSettings {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum Language {
-    #[default]
     #[serde(rename = "zh-CN")]
     Chinese,
     #[serde(rename = "en")]
     English,
+    // This fork targets a Japanese user, so Japanese is the first-run
+    // default. A language saved in the desktop state always wins over
+    // this default when the state is loaded.
+    #[default]
+    #[serde(rename = "ja")]
+    Japanese,
 }
 
 impl Language {
-    pub fn text(self, chinese: &'static str, english: &'static str) -> &'static str {
+    pub fn text(
+        self,
+        chinese: &'static str,
+        english: &'static str,
+        japanese: &'static str,
+    ) -> &'static str {
         match self {
             Self::Chinese => chinese,
             Self::English => english,
+            Self::Japanese => japanese,
         }
     }
 
     pub fn product_name(self) -> &'static str {
-        self.text("Muse连接器", "MuseLink")
+        self.text("Muse连接器", "MuseLink", "MuseLink")
     }
 }
 
@@ -178,9 +189,9 @@ impl RuntimeProfile {
     }
     pub fn window_title(&self, language: Language) -> String {
         let suffix = if self.onboarding_qa {
-            language.text(" · 首次配置验收", " · Setup QA")
+            language.text(" · 首次配置验收", " · Setup QA", " · 初回設定の確認")
         } else if self.is_development() {
-            language.text(" · 开发隔离", " · Development")
+            language.text(" · 开发隔离", " · Development", " · 開発モード")
         } else {
             ""
         };
@@ -329,7 +340,7 @@ mod tests {
         };
         std::fs::write(profile.state_path(), r#"{"start_minimized":true}"#).unwrap();
         let mut state = profile.load_desktop().unwrap();
-        assert_eq!(state.language, Language::Chinese);
+        assert_eq!(state.language, Language::Japanese);
         state.language = Language::English;
         profile.save_desktop(&state).unwrap();
 
