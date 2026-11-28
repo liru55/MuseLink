@@ -27,8 +27,102 @@ pub fn load(path: &Path) -> std::io::Result<String> {
 }
 
 /// 轮换：新令牌只写本机文件，绝不通过任何响应返回。
+/// Windows では保存後に所有ユーザーだけが読める DACL を付け、
+/// 付けられなかった場合はファイルを残さず失敗として扱う（fail closed）。
 pub fn save(path: &Path, token: &str) -> std::io::Result<()> {
-    super::storage::atomic_write(path, token.as_bytes())
+    super::storage::atomic_write(path, token.as_bytes())?;
+    restrict_to_owner(path)
+}
+
+#[cfg(windows)]
+fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
+    let result = unsafe { set_owner_only_dacl(path) };
+    if result.is_err() {
+        // 保護できていない令牌ファイルを残さない。
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+#[cfg(not(windows))]
+fn restrict_to_owner(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// 現在のプロセスのユーザーを full control とする単一 ACE の DACL を設定する。
+/// 継承は断ち（PROTECTED）、既存の ACE は置き換える。
+#[cfg(windows)]
+unsafe fn set_owner_only_dacl(path: &Path) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        EXPLICIT_ACCESS_W, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW, SetNamedSecurityInfoW,
+        TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetTokenInformation, PROTECTED_DACL_SECURITY_INFORMATION,
+        TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut needed: u32 = 0;
+    GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+    let mut buffer = vec![0u8; needed as usize];
+    let ok = GetTokenInformation(
+        token,
+        TokenUser,
+        buffer.as_mut_ptr() as *mut c_void,
+        needed,
+        &mut needed,
+    );
+    CloseHandle(token);
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let user = &*(buffer.as_ptr() as *const TOKEN_USER);
+    let sid = user.User.Sid;
+
+    let mut access: EXPLICIT_ACCESS_W = std::mem::zeroed();
+    access.grfAccessPermissions = FILE_ALL_ACCESS;
+    access.grfAccessMode = SET_ACCESS;
+    access.grfInheritance = 0;
+    access.Trustee = TRUSTEE_W {
+        pMultipleTrustee: std::ptr::null_mut(),
+        MultipleTrusteeOperation: 0,
+        TrusteeForm: TRUSTEE_IS_SID,
+        TrusteeType: TRUSTEE_IS_USER,
+        ptstrName: sid as *mut u16,
+    };
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let code = SetEntriesInAclW(1, &access, std::ptr::null_mut(), &mut dacl);
+    if code != ERROR_SUCCESS {
+        return Err(std::io::Error::from_raw_os_error(code as i32));
+    }
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let code = SetNamedSecurityInfoW(
+        wide.as_ptr(),
+        SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        dacl,
+        std::ptr::null_mut(),
+    );
+    LocalFree(dacl as *mut c_void);
+    if code != ERROR_SUCCESS {
+        return Err(std::io::Error::from_raw_os_error(code as i32));
+    }
+    Ok(())
 }
 
 /// 界面只用文件时间判断试读确认是否过期，无需读取或派生令牌内容。
