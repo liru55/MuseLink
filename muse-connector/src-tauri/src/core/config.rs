@@ -24,15 +24,12 @@ fn default_port() -> u16 {
 
 impl Default for BridgeConfig {
     fn default() -> Self {
-        // 与 Python load_config 的兜底一致：默认只暴露 Documents\MuseBridge，只读
-        let mut roots = BTreeMap::new();
-        if let Some(doc) = dirs::document_dir() {
-            roots.insert("bridge".to_string(), doc.join("MuseBridge"));
-        }
+        // 既定では何も共有しない。開放するフォルダは利用者が明示的に選ぶ。
+        // （旧 Python 版互換の Documents\MuseBridge 自動登録は行わない）
         Self {
             port: DEFAULT_PORT,
             read_only: true,
-            roots,
+            roots: BTreeMap::new(),
         }
     }
 }
