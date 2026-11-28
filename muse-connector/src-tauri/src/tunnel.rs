@@ -407,9 +407,9 @@ fn has_mapping(cfg: &Value, port: u16, exposure: TailscaleExposure) -> bool {
                     return false;
                 }
                 match exposure {
-                    // Funnel は AllowFunnel が有効な場合だけ成立する。
+                    // Funnel counts only when AllowFunnel is enabled for the host.
                     TailscaleExposure::Funnel => cfg["AllowFunnel"][host] == true,
-                    // Serve は Funnel が有効なホストを Serve としては扱わない。
+                    // A host with Funnel enabled is not treated as a Serve mapping.
                     TailscaleExposure::Serve => cfg["AllowFunnel"][host] != true,
                 }
             })
@@ -461,7 +461,7 @@ mod tests {
         let cfg = json!({"TCP":{"443":{"HTTPS":true}},"Web":{"example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:18790"}}}},"AllowFunnel":{"example.ts.net:443":true}});
         assert!(has_mapping(&cfg, 18790, TailscaleExposure::Funnel));
         assert!(!has_mapping(&cfg, 18795, TailscaleExposure::Funnel));
-        // Funnel が有効なホストは Serve の映射とはみなさない。
+        // A host with Funnel enabled does not count as a Serve mapping.
         assert!(!has_mapping(&cfg, 18790, TailscaleExposure::Serve));
         let serve_cfg = json!({"TCP":{"443":{"HTTPS":true}},"Web":{"example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:18790"}}}}});
         assert!(has_mapping(&serve_cfg, 18790, TailscaleExposure::Serve));

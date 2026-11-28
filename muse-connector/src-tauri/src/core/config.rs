@@ -24,8 +24,9 @@ fn default_port() -> u16 {
 
 impl Default for BridgeConfig {
     fn default() -> Self {
-        // 既定では何も共有しない。開放するフォルダは利用者が明示的に選ぶ。
-        // （旧 Python 版互換の Documents\MuseBridge 自動登録は行わない）
+        // Share nothing by default: folders are exposed only when the user
+        // explicitly selects them. (No legacy Python-style auto-registration
+        // of Documents\MuseBridge.)
         Self {
             port: DEFAULT_PORT,
             read_only: true,

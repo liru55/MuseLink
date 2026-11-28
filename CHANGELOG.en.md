@@ -11,6 +11,12 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 - **Owner-only DACL on the token file (Windows)**: When the token is saved, inheritance is removed and only the owning user keeps full control. If applying the ACL fails, the token file is deleted and the save fails closed.
 - **No folders shared by default**: `BridgeConfig` no longer auto-registers `Documents\MuseBridge`; nothing is shared until the user explicitly picks folders.
 
+### Documentation
+- The primary README is now Japanese (`README.md`); the English version is kept as `README.en.md`. Code comments added by this fork are written in English.
+
+### CI / Release
+- Added a tag-triggered Release workflow (`.github/workflows/release.yml`) that builds the Windows app on `windows-latest`, packages the portable zip and NSIS installer, and publishes a GitHub Release with `SHA256SUMS.txt`. Builds are unsigned.
+
 ## [v0.2.1] - 2026-11-25
 
 ### Improvements & Added

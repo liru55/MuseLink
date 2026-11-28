@@ -26,8 +26,9 @@ pub enum ProviderKind {
     CloudflareNamed,
 }
 
-/// Tailscale 使用時の公開範囲。既定は Serve（tailnet 内のみ）。
-/// Funnel は公開インターネットに露出するため、明示的に選んだ場合だけ使う。
+/// Exposure scope for Tailscale. Defaults to Serve (tailnet only).
+/// Funnel exposes the endpoint to the public internet, so it is used
+/// only when explicitly selected.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TailscaleExposure {
@@ -349,7 +350,7 @@ mod tests {
         let legacy = profile.load_desktop().unwrap();
         assert!(!legacy.close_to_tray);
         assert_eq!(legacy.provider.kind, ProviderKind::Tailscale);
-        // 公開範囲を持たない旧状態は Serve（tailnet 内のみ）が既定。
+        // Legacy state without an exposure field defaults to Serve (tailnet only).
         assert_eq!(
             legacy.provider.tailscale_exposure,
             TailscaleExposure::Serve

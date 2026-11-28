@@ -11,6 +11,12 @@
 - **令牌ファイルに所有ユーザー限定の DACL を適用（Windows）**：令牌の保存時に継承を断ち、所有ユーザーだけに full control を与える。適用に失敗した場合は令牌ファイルを残さずエラーにする。
 - **初期状態で共有フォルダなし**：`BridgeConfig` の既定から `Documents\MuseBridge` の自動登録を外し、開放するフォルダは利用者が明示的に選ぶまで何も共有しない。
 
+### 文档
+- 主 README 改为日文版（`README.md`），英文版保留为 `README.en.md`；本 fork 新增的代码注释统一为英文。
+
+### CI / 发布
+- 新增按标签触发的 Release 工作流（`.github/workflows/release.yml`）：在 `windows-latest` 上构建 Windows 应用，打包免安装 zip 与 NSIS 安装版，并自动创建附带 `SHA256SUMS.txt` 的 GitHub Release。构建未签名。
+
 ## [v0.2.1] - 2026-11-25
 
 ### 优化与新增

@@ -27,8 +27,8 @@ pub fn load(path: &Path) -> std::io::Result<String> {
 }
 
 /// 轮换：新令牌只写本机文件，绝不通过任何响应返回。
-/// Windows では保存後に所有ユーザーだけが読める DACL を付け、
-/// 付けられなかった場合はファイルを残さず失敗として扱う（fail closed）。
+/// On Windows, saving also applies an owner-only DACL; if that fails,
+/// the file is removed and the save fails closed.
 pub fn save(path: &Path, token: &str) -> std::io::Result<()> {
     super::storage::atomic_write(path, token.as_bytes())?;
     restrict_to_owner(path)
@@ -38,7 +38,7 @@ pub fn save(path: &Path, token: &str) -> std::io::Result<()> {
 fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
     let result = unsafe { set_owner_only_dacl(path) };
     if result.is_err() {
-        // 保護できていない令牌ファイルを残さない。
+        // Never leave an unprotected token file behind.
         let _ = std::fs::remove_file(path);
     }
     result
@@ -49,8 +49,9 @@ fn restrict_to_owner(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 現在のプロセスのユーザーを full control とする単一 ACE の DACL を設定する。
-/// 継承は断ち（PROTECTED）、既存の ACE は置き換える。
+/// Sets a DACL with a single ACE granting full control to the current
+/// process's user. Inheritance is blocked (PROTECTED) and any existing
+/// ACEs are replaced.
 #[cfg(windows)]
 unsafe fn set_owner_only_dacl(path: &Path) -> std::io::Result<()> {
     use std::ffi::c_void;
