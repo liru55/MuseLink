@@ -510,6 +510,7 @@ async fn cloudflare_action(
                 kind: profile::ProviderKind::CloudflareNamed,
                 tunnel_id: name.ok_or("请选择隧道")?,
                 hostname: hostname.ok_or("请输入主机名")?,
+                ..Default::default()
             };
             tunnel::validate_provider(&settings)?;
             tunnel::run_cli(

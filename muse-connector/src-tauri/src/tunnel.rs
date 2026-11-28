@@ -1,5 +1,5 @@
 //! 隧道适配器。开发 profile 不调用真实工具；只撤销本应用拥有的入口。
-use crate::profile::{ProviderKind, ProviderSettings, RuntimeProfile};
+use crate::profile::{ProviderKind, ProviderSettings, RuntimeProfile, TailscaleExposure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(test)]
@@ -195,7 +195,8 @@ impl TunnelManager {
             ProviderKind::Tailscale => {
                 let exe = discover_executable("tailscale.exe")
                     .ok_or("未检测到 Tailscale，请先安装并登录")?;
-                let raw = run_cli(&exe, &["funnel", "status", "--json"]).await?;
+                let sub = exposure_subcommand(settings.tailscale_exposure);
+                let raw = run_cli(&exe, &[sub, "status", "--json"]).await?;
                 let cfg: Value = serde_json::from_str(&raw)
                     .map_err(|_| "无法解析 Tailscale 配置，未改变入口")?;
                 ensure_exclusive_mapping(&cfg, port)?;
@@ -204,7 +205,7 @@ impl TunnelManager {
                 self.current = settings.clone();
                 self.port = port;
                 self.owned = true;
-                run_cli(&exe, &["funnel", "--bg", "--https=443", &port.to_string()]).await?;
+                run_cli(&exe, &[sub, "--bg", "--https=443", &port.to_string()]).await?;
             }
             ProviderKind::CloudflareNamed => {
                 let exe = discover_executable("cloudflared.exe")
@@ -259,12 +260,13 @@ impl TunnelManager {
         if self.owned && self.current.kind == ProviderKind::Tailscale {
             let exe =
                 discover_executable("tailscale.exe").ok_or("Tailscale 工具不可用，无法清理入口")?;
-            let raw = run_cli(&exe, &["funnel", "status", "--json"]).await?;
+            let sub = exposure_subcommand(self.current.tailscale_exposure);
+            let raw = run_cli(&exe, &[sub, "status", "--json"]).await?;
             let cfg: Value =
                 serde_json::from_str(&raw).map_err(|_| "无法确认隧道归属，未撤销入口")?;
             ensure_exclusive_mapping(&cfg, self.port)?;
-            if has_mapping(&cfg, self.port) {
-                run_cli(&exe, &["funnel", "--https=443", "off"]).await?;
+            if has_mapping(&cfg, self.port, self.current.tailscale_exposure) {
+                run_cli(&exe, &[sub, "--https=443", "off"]).await?;
             }
         }
         let was_owned = self.owned;
@@ -280,7 +282,9 @@ impl TunnelManager {
             return Ok(TunnelObservation::simulated(self.owned));
         }
         match self.current.kind {
-            ProviderKind::Tailscale => observe_tailscale(self.port).await,
+            ProviderKind::Tailscale => {
+                observe_tailscale(self.port, self.current.tailscale_exposure).await
+            }
             ProviderKind::CloudflareNamed => {
                 let running = match self.child.as_mut() {
                     Some(child) => child
@@ -324,11 +328,21 @@ impl TunnelManager {
     }
 }
 
-pub(crate) async fn observe_tailscale(port: u16) -> Result<TunnelObservation, String> {
+fn exposure_subcommand(exposure: TailscaleExposure) -> &'static str {
+    match exposure {
+        TailscaleExposure::Serve => "serve",
+        TailscaleExposure::Funnel => "funnel",
+    }
+}
+
+pub(crate) async fn observe_tailscale(
+    port: u16,
+    exposure: TailscaleExposure,
+) -> Result<TunnelObservation, String> {
     let exe = discover_executable("tailscale.exe").ok_or("未安装 Tailscale")?;
-    let raw = run_cli(&exe, &["funnel", "status", "--json"]).await?;
+    let raw = run_cli(&exe, &[exposure_subcommand(exposure), "status", "--json"]).await?;
     let cfg: Value = serde_json::from_str(&raw).map_err(|_| "Tailscale 状态未知：配置解析失败")?;
-    let configured = has_mapping(&cfg, port);
+    let configured = has_mapping(&cfg, port, exposure);
     let node: Value = serde_json::from_str(&run_cli(&exe, &["status", "--json"]).await?)
         .map_err(|_| "节点状态解析失败")?;
     let online = node["BackendState"] == "Running" && node["Self"]["Online"] == true;
@@ -348,6 +362,8 @@ pub(crate) async fn observe_tailscale(port: u16) -> Result<TunnelObservation, St
             "Tailscale 节点未在线".into()
         } else if !configured {
             "隧道映射与当前 API 不一致".into()
+        } else if exposure == TailscaleExposure::Serve {
+            "隧道已配置；仅 tailnet 内可访问".into()
         } else {
             "隧道已配置；公网来源尚未验证".into()
         },
@@ -381,13 +397,21 @@ pub fn validate_provider(settings: &ProviderSettings) -> Result<(), String> {
     }
     Ok(())
 }
-fn has_mapping(cfg: &Value, port: u16) -> bool {
+fn has_mapping(cfg: &Value, port: u16, exposure: TailscaleExposure) -> bool {
     cfg["TCP"]["443"]["HTTPS"] == true
         && cfg["Web"].as_object().is_some_and(|web| {
             web.iter().any(|(host, v)| {
-                host.ends_with(":443")
-                    && v["Handlers"]["/"]["Proxy"] == format!("http://127.0.0.1:{port}")
-                    && cfg["AllowFunnel"][host] == true
+                if !host.ends_with(":443")
+                    || v["Handlers"]["/"]["Proxy"] != format!("http://127.0.0.1:{port}")
+                {
+                    return false;
+                }
+                match exposure {
+                    // Funnel は AllowFunnel が有効な場合だけ成立する。
+                    TailscaleExposure::Funnel => cfg["AllowFunnel"][host] == true,
+                    // Serve は Funnel が有効なホストを Serve としては扱わない。
+                    TailscaleExposure::Serve => cfg["AllowFunnel"][host] != true,
+                }
             })
         })
 }
@@ -435,8 +459,13 @@ mod tests {
         assert!(ensure_exclusive_mapping(&json!({"unexpected":true}), 18790).is_err());
         assert!(ensure_exclusive_mapping(&json!({"Web":[]}), 18790).is_err());
         let cfg = json!({"TCP":{"443":{"HTTPS":true}},"Web":{"example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:18790"}}}},"AllowFunnel":{"example.ts.net:443":true}});
-        assert!(has_mapping(&cfg, 18790));
-        assert!(!has_mapping(&cfg, 18795));
+        assert!(has_mapping(&cfg, 18790, TailscaleExposure::Funnel));
+        assert!(!has_mapping(&cfg, 18795, TailscaleExposure::Funnel));
+        // Funnel が有効なホストは Serve の映射とはみなさない。
+        assert!(!has_mapping(&cfg, 18790, TailscaleExposure::Serve));
+        let serve_cfg = json!({"TCP":{"443":{"HTTPS":true}},"Web":{"example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:18790"}}}}});
+        assert!(has_mapping(&serve_cfg, 18790, TailscaleExposure::Serve));
+        assert!(!has_mapping(&serve_cfg, 18790, TailscaleExposure::Funnel));
         assert!(ensure_exclusive_mapping(&cfg, 18795).is_err());
         let foreign = json!({"Web":{"example.ts.net:443":{"Handlers":{"/other":{"Proxy":"http://127.0.0.1:1234"}}}}});
         assert!(ensure_exclusive_mapping(&foreign, 18790).is_err());

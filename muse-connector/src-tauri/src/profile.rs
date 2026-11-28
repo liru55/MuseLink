@@ -26,12 +26,23 @@ pub enum ProviderKind {
     CloudflareNamed,
 }
 
+/// Tailscale 使用時の公開範囲。既定は Serve（tailnet 内のみ）。
+/// Funnel は公開インターネットに露出するため、明示的に選んだ場合だけ使う。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TailscaleExposure {
+    #[default]
+    Serve,
+    Funnel,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct ProviderSettings {
     pub kind: ProviderKind,
     pub tunnel_id: String,
     pub hostname: String,
+    pub tailscale_exposure: TailscaleExposure,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -338,6 +349,18 @@ mod tests {
         let legacy = profile.load_desktop().unwrap();
         assert!(!legacy.close_to_tray);
         assert_eq!(legacy.provider.kind, ProviderKind::Tailscale);
+        // 公開範囲を持たない旧状態は Serve（tailnet 内のみ）が既定。
+        assert_eq!(
+            legacy.provider.tailscale_exposure,
+            TailscaleExposure::Serve
+        );
+        let mut funnel_state = DesktopState::default();
+        funnel_state.provider.tailscale_exposure = TailscaleExposure::Funnel;
+        profile.save_desktop(&funnel_state).unwrap();
+        assert_eq!(
+            profile.load_desktop().unwrap().provider.tailscale_exposure,
+            TailscaleExposure::Funnel
+        );
         std::fs::remove_file(profile.state_path()).unwrap();
         std::fs::remove_dir(home).unwrap();
     }

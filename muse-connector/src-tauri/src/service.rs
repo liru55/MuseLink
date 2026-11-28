@@ -560,7 +560,8 @@ impl ServiceController {
             Some(if self.profile.is_development() {
                 Ok(TunnelObservation::simulated(true))
             } else {
-                observe_tailscale(port).await
+                let exposure = self.desktop_state().provider.tailscale_exposure;
+                observe_tailscale(port, exposure).await
             })
         })
         .await;
@@ -1854,6 +1855,7 @@ mod tests {
                                 kind: ProviderKind::CloudflareNamed,
                                 tunnel_id: "test-tunnel".into(),
                                 hostname: "muse.example.com".into(),
+                                ..Default::default()
                             })
                             .await
                             .unwrap();
