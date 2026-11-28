@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Clock, FolderOpen, ShieldAlert, Terminal } from "lucide-react";
-import { useLanguage } from "@/lib/i18n";
+import { useLanguage, type Translate } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
-import type { ApprovalDecision, ApprovalView, BridgeModel } from "@/lib/use-bridge";
+import type { ApprovalDecision, ApprovalView, BridgeModel, TermApprovalView } from "@/lib/use-bridge";
 
 const riskTagLabels = {
   sensitive_path: "涉及敏感目录",
@@ -41,7 +41,7 @@ function modeLabel(mode: ApprovalView["mode"]) {
   return "直调程序";
 }
 
-export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
+function ExecApprovalDialog({ bridge }: { bridge: BridgeModel }) {
   const { t } = useLanguage();
   const approvals = bridge.snapshot?.pending_approvals ?? [];
   const current = approvals[0] ?? null;
@@ -194,4 +194,134 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
       </DialogContent>
     </Dialog>
   );
+}
+
+function shellSourceText(t: Translate, approval: TermApprovalView) {
+  if (approval.shell_source.kind === "terminal_profile") {
+    return approval.shell_source.name
+      ? t("Windows Terminal 默认配置：{0}", approval.shell_source.name)
+      : t("Windows Terminal 默认配置");
+  }
+  if (approval.shell_source.kind === "explicit") return t("由 Muse 指定");
+  return t("回退（无法解析 Windows Terminal 默认配置）");
+}
+
+function TermApprovalDialog({ bridge }: { bridge: BridgeModel }) {
+  const { t } = useLanguage();
+  const approvals = bridge.snapshot?.term_pending_approvals ?? [];
+  const current = approvals[0] ?? null;
+  const [now, setNow] = useState(() => Date.now());
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!current) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [current?.id]);
+
+  if (!current) return null;
+
+  const remaining = Math.max(0, Math.ceil((current.expires_at_ms - now) / 1000));
+  const expired = remaining <= 0;
+  const disabled = submitting || !!bridge.busy || expired;
+
+  const decide = async (decision: ApprovalDecision) => {
+    if (disabled) return;
+    setSubmitting(true);
+    try {
+      await bridge.run(
+        t("正在处理终端审批"),
+        "resolve_term_approval",
+        { id: current.id, decision },
+        decision === "deny" ? t("已拒绝该终端会话") : t("已允许本次终端会话"),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={() => undefined}>
+      <DialogContent
+        showCloseButton={false}
+        onEscapeKeyDown={(event) => {
+          event.preventDefault();
+          void decide("deny");
+        }}
+        onPointerDownOutside={(event) => event.preventDefault()}
+        className="max-w-lg"
+      >
+        <DialogHeader>
+          <div className="flex flex-wrap items-center gap-2">
+            <ShieldAlert className="size-4 shrink-0" />
+            <DialogTitle>{t("允许 Muse 打开终端会话？")}</DialogTitle>
+            {approvals.length > 1 ? (
+              <Badge variant="outline">1 / {approvals.length}</Badge>
+            ) : null}
+          </div>
+          <DialogDescription>
+            {t("以下目录与 shell 由本机直接解析。终端无沙箱，确认后 Muse 可在该会话中交互操作。请核对后再决定是否放行。")}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex flex-col gap-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="destructive">{t("无沙箱（高风险）")}</Badge>
+            <span className="ml-auto inline-flex items-center gap-1 text-caption tabular-nums text-muted-foreground">
+              <Clock className="size-3.5" />
+              {t("剩余 {0} 秒", remaining)}
+            </span>
+          </div>
+
+          <div className="flex flex-col gap-1 rounded-md border bg-muted/40 p-3">
+            <span className="inline-flex items-center gap-1.5 text-caption text-muted-foreground">
+              <FolderOpen className="size-3.5" />
+              {t("目标项目目录")}
+            </span>
+            <code className="break-all text-caption text-foreground">
+              {current.workspace_path}
+            </code>
+          </div>
+
+          <div className="flex flex-col gap-1 rounded-md border bg-muted/40 p-3">
+            <span className="inline-flex items-center gap-1.5 text-caption text-muted-foreground">
+              <Terminal className="size-3.5" />
+              {t("将要启动的 shell")}
+            </span>
+            <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-caption text-foreground">
+              {current.shell_display}
+            </pre>
+            <span className="text-caption text-muted-foreground">
+              {t("shell 来源")}：{shellSourceText(t, current)}
+            </span>
+          </div>
+        </div>
+
+        <DialogFooter className="flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={disabled}
+            onClick={() => void decide("deny")}
+          >
+            {t("拒绝")}
+          </Button>
+          <Button
+            type="button"
+            disabled={disabled}
+            onClick={() => void decide("allow_once")}
+          >
+            {t("仅允许本次")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
+  const hasExec = (bridge.snapshot?.pending_approvals ?? []).length > 0;
+  if (hasExec) return <ExecApprovalDialog bridge={bridge} />;
+  return <TermApprovalDialog bridge={bridge} />;
 }

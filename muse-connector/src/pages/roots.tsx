@@ -28,6 +28,8 @@ export default function Roots({
   const busy = !!bridge.busy;
   const execEnabled = snapshot.exec_enabled;
   const execSessions = snapshot.exec_sessions;
+  const termEnabled = snapshot.terminal_enabled;
+  const termSessions = snapshot.term_sessions;
 
   return (
     <div className="page-stack">
@@ -68,6 +70,29 @@ export default function Roots({
                     }}
                   />
                 </div>
+                {termEnabled && termSessions.length > 0 ? (
+                  <div className="flex flex-col gap-2 border-t pt-3">
+                    <span className="text-caption text-muted-foreground">
+                      {t("当前有 {0} 个终端会话", termSessions.length)}
+                    </span>
+                    {termSessions.map((session) => (
+                      <div key={session.session_id} className="flex flex-wrap items-center justify-between gap-2">
+                        <code className="min-w-0 break-all text-caption text-foreground">
+                          {session.shell_display} · {session.workspace_path}
+                        </code>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-status-error hover:text-status-error"
+                          disabled={busy}
+                          onClick={() => void bridge.run(t("正在结束终端会话"), "close_term_session", { id: session.session_id }, t("已结束该终端会话"))}
+                        >
+                          {t("结束会话")}
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 {execEnabled && execSessions.length > 0 ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
                     <span className="text-caption text-muted-foreground">
@@ -84,6 +109,38 @@ export default function Roots({
                     </Button>
                   </div>
                 ) : null}
+              </div>
+              <div className="flex flex-col gap-2.5 rounded-md border px-3.5 py-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label htmlFor="term-enabled-switch" className="text-sm font-medium text-foreground">
+                        {t("允许 Muse 使用本机终端")}
+                      </label>
+                      <Badge variant="outline">{termEnabled ? t("无沙箱（高风险）") : t("已关闭")}</Badge>
+                    </div>
+                    <p className="text-caption text-muted-foreground">
+                      {t("开启后，Muse 可在已授权目录内打开交互式终端会话。终端不运行在写受限沙箱中，因此每次开启会话都必须在本机弹窗确认，并会显示要运行的 shell 与目录；会话空闲 30 分钟或持续 8 小时后自动结束。默认 shell 跟随 Windows Terminal 的默认配置。关闭开关会立即终止所有终端会话。")}
+                    </p>
+                  </div>
+                  <Switch
+                    id="term-enabled-switch"
+                    checked={termEnabled}
+                    disabled={busy}
+                    onCheckedChange={(next) => {
+                      if (next) {
+                        confirm({
+                          title: t("开启 Muse 本机终端？"),
+                          description: t("开启后，持有当前 Muse 专用令牌的请求可申请打开终端会话。每次开启都会在本机弹窗显示要运行的 shell 与目录，由你确认后才会启动。终端无沙箱，请谨慎放行。"),
+                          action: t("开启终端"),
+                          execute: async () => (await bridge.run(t("正在开启终端"), "set_terminal_enabled", { enabled: true }, t("终端已开启"))).ok,
+                        });
+                      } else {
+                        void bridge.run(t("正在关闭终端"), "set_terminal_enabled", { enabled: false }, t("终端已关闭，现有会话已终止"));
+                      }
+                    }}
+                  />
+                </div>
               </div>
             </>
           ) : null}

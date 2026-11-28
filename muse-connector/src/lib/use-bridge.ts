@@ -56,6 +56,33 @@ export interface SessionGrantView {
   workspace_path: string;
   expires_at_ms: number;
 }
+export type ShellSource =
+  | { kind: "terminal_profile"; name: string | null }
+  | { kind: "explicit" }
+  | { kind: "fallback" };
+export interface TermApprovalView {
+  id: string;
+  session_id: string;
+  kind: string;
+  root: string;
+  cwd: string;
+  workspace_path: string;
+  shell_display: string;
+  shell_source: ShellSource;
+  shell_source_label: string;
+  sandboxed: boolean;
+  created_at: string;
+  expires_at_ms: number;
+}
+export interface TermSessionSummary {
+  session_id: string;
+  status: "awaiting_approval" | "running" | "closed" | "denied" | "expired" | "failed";
+  root: string;
+  cwd: string;
+  workspace_path: string;
+  shell_display: string;
+  created_at: string;
+}
 export interface Snapshot {
   run_id: string; profile: "development" | "production"; initialized: boolean; fresh_setup: boolean; setup_error: string | null;
   file_token_version: string | null;
@@ -68,10 +95,14 @@ export interface Snapshot {
   agent_ready: boolean;
   agent_token_version?: string | null;
   exec_enabled: boolean;
+  terminal_enabled: boolean;
+  gui_enabled: boolean;
   pending_approvals: ApprovalView[];
   exec_sessions: SessionGrantView[];
+  term_pending_approvals: TermApprovalView[];
+  term_sessions: TermSessionSummary[];
   home: string; config: BridgeConfig;
-  desktop: { desired_enabled: boolean; provider: ProviderSettings; start_minimized: boolean; close_to_tray: boolean; permission_mode: string; language: Language; device_name: string; device_name_update?: DeviceNameUpdate | null; exec_enabled?: boolean };
+  desktop: { desired_enabled: boolean; provider: ProviderSettings; start_minimized: boolean; close_to_tray: boolean; permission_mode: string; language: Language; device_name: string; device_name_update?: DeviceNameUpdate | null; exec_enabled?: boolean; terminal_enabled?: boolean; gui_enabled?: boolean };
   suggested_device_name: string | null;
   status: TunnelStatus;
   stats: ActivityStats & { file_activity: ActivityStats };
