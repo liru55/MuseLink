@@ -37,6 +37,9 @@ use super::audit::{Audit, AuditEntry, now_iso};
 use super::config::BridgeConfig;
 use super::exec_policy::ExecRequest;
 use super::exec_runtime::{ExecJobStatus, ExecRuntime, ExecSubmitError, MAX_STATUS_WAIT_MS};
+use super::term_runtime::{
+    CloseReason as TermCloseReason, TermCreateRequest, TermIoError, TermRuntime, TermSubmitError,
+};
 use super::handle;
 use super::path_guard;
 use super::search::{SearchError, SearchRequest};
@@ -182,6 +185,7 @@ struct Inner {
     control_jobs: Arc<Semaphore>,
     access: std::sync::OnceLock<Arc<AccessRuntime>>,
     exec: std::sync::OnceLock<Arc<ExecRuntime>>,
+    term: std::sync::OnceLock<Arc<TermRuntime>>,
     /// Local opt-in for the terminal endpoints (docs/term-gui-design.md).
     /// Mirrors DesktopState::terminal_enabled; false until the service
     /// layer applies the saved local setting.
@@ -219,6 +223,7 @@ impl ApiState {
                     control_jobs: Arc::new(Semaphore::new(4)),
                     access: std::sync::OnceLock::new(),
                     exec: std::sync::OnceLock::new(),
+                    term: std::sync::OnceLock::new(),
                     term_enabled: AtomicBool::new(false),
                     device_names: std::sync::OnceLock::new(),
                 }),
@@ -253,6 +258,7 @@ impl ApiState {
                     control_jobs: Arc::new(Semaphore::new(4)),
                     access: std::sync::OnceLock::new(),
                     exec: std::sync::OnceLock::new(),
+                    term: std::sync::OnceLock::new(),
                     term_enabled: AtomicBool::new(false),
                     device_names: std::sync::OnceLock::new(),
                 }),
@@ -293,6 +299,9 @@ impl ApiState {
     }
     pub(crate) fn attach_exec(&self, exec: Arc<ExecRuntime>) {
         let _ = self.inner.exec.set(exec);
+    }
+    pub(crate) fn attach_term(&self, term: Arc<TermRuntime>) {
+        let _ = self.inner.term.set(term);
     }
     /// Applies the locally saved terminal opt-in (DesktopState). Only the
     /// service layer calls this, from local state; there is no API route
@@ -1319,27 +1328,16 @@ async fn agent_exec_cancel(
     .await
 }
 
-// ---------- terminal (scaffold; session engine lands in phase 1b) ----------
+// ---------- terminal (phase 1b: ConPTY sessions, always approved) ----------
 //
-// Routes exist so the contract in docs/term-gui-design.md is testable, but
-// no ConPTY session is started yet: while the local opt-in is off every
-// endpoint answers 403 `term_disabled` (same shape as `exec_disabled`),
-// and while it is on they answer 501 `term_not_implemented`.
+// Gate order mirrors exec: while the local opt-in is off every term
+// endpoint answers 403 `term_disabled`; while it is on but no session
+// runtime is attached (unit tests, partially started service) they
+// answer 501 `term_not_implemented`.
 
-fn term_stub_response(state: &ApiState, parts: &axum::http::request::Parts) -> Response {
-    if state.terminal_enabled() {
-        respond(
-            state,
-            parts,
-            501,
-            json!({"error": "term_not_implemented", "message": "terminal sessions are not implemented yet"}),
-            true,
-            None,
-            None,
-            None,
-        )
-    } else {
-        respond(
+fn term_gate(state: &ApiState, parts: &axum::http::request::Parts) -> Result<Arc<TermRuntime>, Response> {
+    if !state.terminal_enabled() {
+        return Err(respond(
             state,
             parts,
             403,
@@ -1348,85 +1346,302 @@ fn term_stub_response(state: &ApiState, parts: &axum::http::request::Parts) -> R
             None,
             None,
             None,
-        )
+        ));
+    }
+    match state.inner.term.get().cloned() {
+        Some(term) if term.is_enabled() => Ok(term),
+        Some(_) => Err(respond(
+            state,
+            parts,
+            403,
+            json!({"error": "term_disabled", "message": "terminal is disabled"}),
+            true,
+            None,
+            None,
+            None,
+        )),
+        None => Err(respond(
+            state,
+            parts,
+            501,
+            json!({"error": "term_not_implemented", "message": "terminal sessions are not implemented yet"}),
+            true,
+            None,
+            None,
+            None,
+        )),
+    }
+}
+
+fn term_io_error_response(
+    state: &ApiState,
+    parts: &axum::http::request::Parts,
+    session_id: &str,
+    err: TermIoError,
+) -> Response {
+    match err {
+        TermIoError::NotFound => respond(
+            state,
+            parts,
+            404,
+            json!({"error": "session not found"}),
+            true,
+            None,
+            Some(session_id),
+            None,
+        ),
+        TermIoError::NotRunning => respond(
+            state,
+            parts,
+            409,
+            json!({"error": "session not running"}),
+            true,
+            None,
+            Some(session_id),
+            None,
+        ),
+        TermIoError::Failed(message) => respond(
+            state,
+            parts,
+            500,
+            json!({"error": message}),
+            true,
+            None,
+            Some(session_id),
+            None,
+        ),
     }
 }
 
 async fn agent_term_create(State(state): State<ApiState>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    if let Err(response) = post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await
-    {
-        return response;
-    }
+    let body = match post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     blocking_response(state.inner.control_jobs.clone(), move || {
         let _guard = state.access_guard();
         if let Some(response) = reject_changed_credential(&state, &parts) {
             return response;
         }
-        term_stub_response(&state, &parts)
+        let term = match term_gate(&state, &parts) {
+            Ok(term) => term,
+            Err(response) => return response,
+        };
+        let Ok(term_req) = serde_json::from_value::<TermCreateRequest>(body) else {
+            return post_failure_sync(&state, &parts, 400, "invalid term request");
+        };
+        let Some(access) = state.inner.access.get().cloned() else {
+            return post_failure_sync(&state, &parts, 403, "terminal unavailable");
+        };
+        let client = client_of(&parts);
+        match term.submit(term_req, &access, &client) {
+            Ok((code, view)) => exec_no_store_response(code, &view),
+            Err(TermSubmitError::Disabled) => respond(
+                &state,
+                &parts,
+                403,
+                json!({"error": "term_disabled", "message": "terminal is disabled"}),
+                true,
+                None,
+                None,
+                None,
+            ),
+            Err(TermSubmitError::Forbidden(message)) => respond(
+                &state,
+                &parts,
+                403,
+                json!({"error": message}),
+                true,
+                None,
+                None,
+                None,
+            ),
+            Err(TermSubmitError::Invalid(message)) => respond(
+                &state,
+                &parts,
+                400,
+                json!({"error": message}),
+                true,
+                None,
+                None,
+                None,
+            ),
+            Err(TermSubmitError::Busy) => respond(
+                &state,
+                &parts,
+                429,
+                json!({"error": "too many terminal sessions; retry shortly"}),
+                true,
+                None,
+                None,
+                None,
+            ),
+        }
     })
     .await
+}
+
+fn term_output_fetch(
+    state: &ApiState,
+    parts: &axum::http::request::Parts,
+    id: &str,
+    since_seq: u64,
+) -> Response {
+    let term = match term_gate(state, parts) {
+        Ok(term) => term,
+        Err(response) => return response,
+    };
+    match term.output_since(id, since_seq) {
+        Some(view) => exec_no_store_response(200, &view),
+        None => respond(
+            state,
+            parts,
+            404,
+            json!({"error": "session not found"}),
+            true,
+            None,
+            Some(id),
+            None,
+        ),
+    }
 }
 
 async fn agent_term_output(
     State(state): State<ApiState>,
-    AxumPath(_id): AxumPath<String>,
+    AxumPath(id): AxumPath<String>,
     request: Request,
 ) -> Response {
     let (parts, _) = request.into_parts();
-    blocking_response(state.inner.control_jobs.clone(), move || {
-        let _guard = state.access_guard();
-        if let Some(response) = get_auth_failure(&state, &parts) {
-            return response;
+    let query = query_map(parts.uri.query());
+    let since_seq = query
+        .get("since_seq")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let wait_ms = query
+        .get("wait_ms")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(MAX_STATUS_WAIT_MS);
+
+    // One fetch on a blocking thread (auth + gate + runtime read).
+    // A factory so each blocking call gets its own 'static closure.
+    let make_fetch = || {
+        let state = state.clone();
+        let parts = parts.clone();
+        let id = id.clone();
+        move || -> Response {
+            let _guard = state.access_guard();
+            if let Some(response) = get_auth_failure(&state, &parts) {
+                return response;
+            }
+            term_output_fetch(&state, &parts, &id, since_seq)
         }
-        term_stub_response(&state, &parts)
-    })
-    .await
+    };
+
+    let mut current = blocking_response(state.inner.control_jobs.clone(), make_fetch()).await;
+    if wait_ms == 0 {
+        return current;
+    }
+    // Optional long poll: re-fetch as soon as new output exists or the
+    // session reaches a terminal state, until the deadline passes.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+    loop {
+        let probe_state = state.clone();
+        let probe_id = id.clone();
+        let changed = tokio::task::spawn_blocking(move || {
+            let Some(term) = probe_state.inner.term.get().cloned() else {
+                return true;
+            };
+            match term.output_since(&probe_id, since_seq) {
+                Some(view) => !view.chunks.is_empty() || view.status.is_terminal(),
+                None => true,
+            }
+        })
+        .await
+        .unwrap_or(true);
+        if changed || tokio::time::Instant::now() >= deadline {
+            if changed {
+                current = blocking_response(state.inner.control_jobs.clone(), make_fetch()).await;
+            }
+            return current;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    }
 }
 
 async fn agent_term_input(
     State(state): State<ApiState>,
-    AxumPath(_id): AxumPath<String>,
+    AxumPath(id): AxumPath<String>,
     request: Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    if let Err(response) = post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await
-    {
-        return response;
-    }
+    let body = match post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     blocking_response(state.inner.control_jobs.clone(), move || {
         let _guard = state.access_guard();
         if let Some(response) = reject_changed_credential(&state, &parts) {
             return response;
         }
-        term_stub_response(&state, &parts)
+        let term = match term_gate(&state, &parts) {
+            Ok(term) => term,
+            Err(response) => return response,
+        };
+        let Some(data) = body.get("data").and_then(|v| v.as_str()) else {
+            return post_failure_sync(&state, &parts, 400, "missing base64 data");
+        };
+        let cleaned: String = data.chars().filter(|c| !c.is_whitespace()).collect();
+        let Ok(bytes) = B64.decode(cleaned.as_bytes()) else {
+            return post_failure_sync(&state, &parts, 400, "invalid base64 data");
+        };
+        match term.write_input(&id, &bytes) {
+            Ok(view) => exec_no_store_response(200, &view),
+            Err(err) => term_io_error_response(&state, &parts, &id, err),
+        }
     })
     .await
 }
 
 async fn agent_term_resize(
     State(state): State<ApiState>,
-    AxumPath(_id): AxumPath<String>,
+    AxumPath(id): AxumPath<String>,
     request: Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    if let Err(response) = post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await
-    {
-        return response;
-    }
+    let body = match post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     blocking_response(state.inner.control_jobs.clone(), move || {
         let _guard = state.access_guard();
         if let Some(response) = reject_changed_credential(&state, &parts) {
             return response;
         }
-        term_stub_response(&state, &parts)
+        let term = match term_gate(&state, &parts) {
+            Ok(term) => term,
+            Err(response) => return response,
+        };
+        let (Some(cols), Some(rows)) = (
+            body.get("cols").and_then(|v| v.as_u64()),
+            body.get("rows").and_then(|v| v.as_u64()),
+        ) else {
+            return post_failure_sync(&state, &parts, 400, "missing cols/rows");
+        };
+        let cols = u16::try_from(cols).unwrap_or(u16::MAX);
+        let rows = u16::try_from(rows).unwrap_or(u16::MAX);
+        match term.resize(&id, cols, rows) {
+            Ok(view) => exec_no_store_response(200, &view),
+            Err(err) => term_io_error_response(&state, &parts, &id, err),
+        }
     })
     .await
 }
 
 async fn agent_term_close(
     State(state): State<ApiState>,
-    AxumPath(_id): AxumPath<String>,
+    AxumPath(id): AxumPath<String>,
     request: Request,
 ) -> Response {
     let (parts, _) = request.into_parts();
@@ -1435,9 +1650,44 @@ async fn agent_term_close(
         if let Some(response) = get_auth_failure(&state, &parts) {
             return response;
         }
-        term_stub_response(&state, &parts)
+        let term = match term_gate(&state, &parts) {
+            Ok(term) => term,
+            Err(response) => return response,
+        };
+        let client = client_of(&parts);
+        match term.close_session(&id, TermCloseReason::Client, &client) {
+            Some(view) => exec_no_store_response(200, &view),
+            None => respond(
+                &state,
+                &parts,
+                404,
+                json!({"error": "session not found"}),
+                true,
+                None,
+                Some(&id),
+                None,
+            ),
+        }
     })
     .await
+}
+
+fn post_failure_sync(
+    state: &ApiState,
+    parts: &axum::http::request::Parts,
+    code: u16,
+    message: &str,
+) -> Response {
+    respond(
+        state,
+        parts,
+        code,
+        json!({"error": message}),
+        true,
+        None,
+        None,
+        None,
+    )
 }
 
 async fn confirm_device_name(State(state): State<ApiState>, request: Request) -> Response {
@@ -2123,7 +2373,7 @@ mod tests {
             assert_eq!(body["error"], "term_disabled", "{method} {uri}");
         }
 
-        // Toggle on: the scaffold answers 501 until the ConPTY engine lands.
+        // Toggle on but no session runtime attached: answers 501.
         e.state.set_terminal_enabled(true);
         for (method, uri) in [
             ("POST", "/agent/v1/term/sessions"),
@@ -2136,6 +2386,178 @@ mod tests {
             assert_eq!(code, 501, "{method} {uri}");
             assert_eq!(body["error"], "term_not_implemented", "{method} {uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn agent_term_session_full_flow_with_fake_backend() {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use super::super::exec_runtime::ApprovalDecision;
+        use super::super::term_runtime::{OutputBuffer, TermBackend, TermBackendFactory, TermRuntime};
+        use crate::profile::{ProfileKind, RuntimeProfile};
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        struct FakeBackend {
+            terminated: Arc<AtomicBool>,
+            inputs: Arc<std::sync::Mutex<Vec<u8>>>,
+            resizes: Arc<std::sync::Mutex<Vec<(u16, u16)>>>,
+        }
+        impl TermBackend for FakeBackend {
+            fn write_input(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+                self.inputs.lock().unwrap().extend_from_slice(bytes);
+                Ok(())
+            }
+            fn resize(&mut self, cols: u16, rows: u16) -> std::io::Result<()> {
+                self.resizes.lock().unwrap().push((cols, rows));
+                Ok(())
+            }
+            fn terminate(&mut self) {
+                self.terminated.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let e = setup(false, default_opts());
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: e.root.parent().unwrap().join("agent-term-flow"),
+            onboarding_qa: false,
+        };
+        let fixture = profile.home.join("files");
+        std::fs::create_dir_all(fixture.join("work")).unwrap();
+        let (access, error) = AccessRuntime::open(&profile);
+        assert!(error.is_none());
+        e.state.attach_access(access.clone());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Full,
+            roots: [("fixture".into(), fixture.clone())].into(),
+            search: GrantScope::AllLocal,
+            read: GrantScope::Folders,
+            ..Default::default()
+        };
+        access.validate(&policy).unwrap();
+        access.save(policy, false).unwrap();
+        access
+            .issue_agent_token(|key| e.state.audit().protect_secret(key))
+            .unwrap();
+        let agent_token = access.agent_token().unwrap();
+        let auth = Some(agent_token.as_str());
+
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let terminated = Arc::new(AtomicBool::new(false));
+        let inputs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let resizes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let factory: TermBackendFactory = {
+            let spawns = spawns.clone();
+            let terminated = terminated.clone();
+            let inputs = inputs.clone();
+            let resizes = resizes.clone();
+            Arc::new(move |_, _, _, _, output: Arc<std::sync::Mutex<OutputBuffer>>, _| {
+                spawns.fetch_add(1, Ordering::SeqCst);
+                output.lock().unwrap().push(b"fake-ready\r\n");
+                Ok(Box::new(FakeBackend {
+                    terminated: terminated.clone(),
+                    inputs: inputs.clone(),
+                    resizes: resizes.clone(),
+                }) as Box<dyn TermBackend>)
+            })
+        };
+        let term = TermRuntime::with_factory(true, factory);
+        e.state.attach_term(term.clone());
+        e.state.set_terminal_enabled(true);
+
+        // Create -> awaiting approval; nothing spawned yet.
+        let (code, body, _) = call(
+            &e.app,
+            "POST",
+            "/agent/v1/term/sessions",
+            auth,
+            r#"{"root":"fixture","cwd":"work"}"#,
+        )
+        .await;
+        assert_eq!(code, 202, "{body}");
+        assert_eq!(body["status"], "awaiting_approval");
+        let session_id = body["session_id"].as_str().unwrap().to_string();
+        let approval_id = body["approval"]["id"].as_str().unwrap().to_string();
+        assert_eq!(spawns.load(Ordering::SeqCst), 0);
+
+        // Approve -> backend spawns, output flows.
+        assert!(term
+            .resolve_approval(&approval_id, ApprovalDecision::AllowOnce)
+            .unwrap());
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        let (code, body, _) = call(
+            &e.app,
+            "GET",
+            &format!("/agent/v1/term/sessions/{session_id}?since_seq=0"),
+            auth,
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["status"], "running");
+        assert_eq!(body["chunks"][0]["data"], B64.encode(b"fake-ready\r\n"));
+
+        // Input and resize reach the backend.
+        let (code, _, _) = call(
+            &e.app,
+            "POST",
+            &format!("/agent/v1/term/sessions/{session_id}/input"),
+            auth,
+            &json!({"data": B64.encode(b"echo hi")}).to_string(),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(inputs.lock().unwrap().as_slice(), b"echo hi");
+        let (code, _, _) = call(
+            &e.app,
+            "POST",
+            &format!("/agent/v1/term/sessions/{session_id}/resize"),
+            auth,
+            r#"{"cols":80,"rows":24}"#,
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(resizes.lock().unwrap().as_slice(), [(80, 24)]);
+
+        // Close from the client terminates the backend.
+        let (code, body, _) = call(
+            &e.app,
+            "DELETE",
+            &format!("/agent/v1/term/sessions/{session_id}"),
+            auth,
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["status"], "closed");
+        assert_eq!(body["close_reason"], "client");
+        assert!(terminated.load(Ordering::SeqCst));
+
+        // Denied starts never spawn.
+        let (code, body, _) = call(
+            &e.app,
+            "POST",
+            "/agent/v1/term/sessions",
+            auth,
+            r#"{"root":"fixture","cwd":"work"}"#,
+        )
+        .await;
+        assert_eq!(code, 202);
+        let denied_id = body["session_id"].as_str().unwrap().to_string();
+        let denied_apr = body["approval"]["id"].as_str().unwrap().to_string();
+        assert!(term
+            .resolve_approval(&denied_apr, ApprovalDecision::Deny)
+            .unwrap());
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        let (code, body, _) = call(
+            &e.app,
+            "GET",
+            &format!("/agent/v1/term/sessions/{denied_id}"),
+            auth,
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["status"], "denied");
     }
 
     #[tokio::test]

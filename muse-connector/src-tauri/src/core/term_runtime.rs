@@ -1473,7 +1473,9 @@ mod tests {
 
     #[test]
     fn env_expansion_leaves_unknown_vars() {
-        std::env::set_var("TERM_TEST_ROOT", "C:\\Windows");
+        // SAFETY: this test owns the variable name and no other test
+        // in this module reads process env concurrently.
+        unsafe { std::env::set_var("TERM_TEST_ROOT", "C:\\Windows") };
         assert_eq!(
             expand_env_vars("%TERM_TEST_ROOT%\\System32"),
             "C:\\Windows\\System32"
