@@ -91,14 +91,15 @@ MuseLink の橋に、次の2つの「手」を足す。
 対話ターミナルは既存 `exec` の書き込み制限サンドボックス（制限付きトークン）と相性が悪いためで、その代わり「開始は毎回承認」を必須とする。
 この前提は承認ダイアログと本ドキュメントの両方で明示する。
 
-## 機能2: GUI 操作（段階2、今回は設計のみ）
+## 機能2: GUI 操作（段階2、実装済み）
 
 ### API 形（案）
 
 | メソッド | パス | 役割 |
 | --- | --- | --- |
-| POST | `/agent/v1/gui/sessions` | 操作セッション開始（毎回承認） |
-| GET | `/agent/v1/gui/sessions/{id}/screenshot` | スクリーンショット取得。PNG（base64）と実解像度・仮想画面の原点を返す |
+| POST | `/agent/v1/gui/sessions` | 操作セッション開始（毎回承認）。`202 awaiting_approval` を返す |
+| GET | `/agent/v1/gui/sessions/{id}` | セッション状態取得 |
+| GET | `/agent/v1/gui/sessions/{id}/screenshot` | スクリーンショット取得。PNG（base64）と実解像度・仮想画面の原点・取得時刻を返す。全ピクセル同一色らしい場合は `possibly_blank: true` を付ける |
 | POST | `/agent/v1/gui/sessions/{id}/input` | 入力イベント列（`mouse_move` / `mouse_click` / `wheel` / `key` / `text`）。座標はスクリーンショットのピクセル座標で指定する |
 | DELETE | `/agent/v1/gui/sessions/{id}` | セッション終了 |
 
@@ -113,10 +114,15 @@ MuseLink の橋に、次の2つの「手」を足す。
 ### Windows 実装の見通しと既知のリスク
 
 - 入力は `SendInput`（`windows-sys` の `Win32_UI_Input_KeyboardAndMouse`）を使う。
+  マウス絶対座標は `MOUSEEVENTF_ABSOLUTE | VIRTUALDESK` で仮想画面全体に対して正規化し、`text` は `KEYEVENTF_UNICODE` で送る。
+  入力イベントの検証と SendInput レコード列への変換は純粋関数 `plan_events` として切り出し、単体テストで担保する。
 - スクリーンショットは要注意。
   単純な GDI `BitBlt` では、BlueStacks のような GPU 描画の画面が真っ黒になる可能性がある。
-  そのため段階2の冒頭で、BlueStacks の実画面が GDI で映るかの**スパイク確認**を先に行う。
-  真っ黒な場合は Windows Graphics Capture へ切り替える。
+  実装上の差し替え境界: キャプチャは `gui_runtime.rs` の `capture_virtual_screen_gdi`（第一実装は GDI）だけに閉じ込め、`GuiBackend` トレイト越しにセッション層と分離してある。
+  BlueStacks の実画面が GDI で映るかの**スパイク確認**は実機でしか判定できないため、`docs/term-gui-verification.md` の最重要項目として残す。
+  真っ黒な場合は、この関数の中身だけを Windows Graphics Capture に差し替える（セッション／API／承認の各層は変更不要）。
+  また、全ピクセル同一色を検出する簡易ヒューリスティクスで `possibly_blank` を返し、真っ黒な取得を成功と偽らない。
+- PNG 化は純粋 Rust の `png` クレートを使う（システムライブラリ不要、メモリ上だけで生成できるため）。
 - 管理者権限のウィンドウは、MuseLink が管理者で動いていない限り操作できない。
   これは仕様として受け入れ、MuseLink 自体を常時管理者権限で動かすことはしない。
 - ロック画面とセキュアデスクトップは対象外。
@@ -132,9 +138,11 @@ MuseLink の橋に、次の2つの「手」を足す。
     term では `AllowSession` を `AllowOnce` に読み替え、セッション免除は一切作らない。
     出力取得には任意の `wait_ms` ロングポール（上限は exec と同じ 25 秒）も付けた。
     未検証: ConPTY 実セッションの疎通は Windows 実機 / CI での確認が必要（本開発環境では Windows バイナリを実行できない）。
-- **段階2**: GUI 操作。
-  冒頭に BlueStacks 描画のスパイク確認。
-  その後、セッション、スクリーンショット、`SendInput` を実装する。
+- **段階2**: GUI 操作（本実装、完了）。
+  GUI セッション基盤（`core/gui_runtime.rs`）、承認フロー接続（term と同じく専用ストア＋ exec の部品再利用、セッション免除なし）、GDI スクリーンショット（メモリ上のみ、PNG base64、`possibly_blank` 検出付き）、`SendInput` 入力、寿命管理（アイドル5分／最大15分）、監査ログ、Tauri 側の有効化 UI と承認ダイアログを実装した。
+  セッション状態エラーの契約は、未知の ID が `404`、終端状態が `410`、承認待ちが `409` で統一した。
+  未検証: BlueStacks を含む実画面のキャプチャ可否と入力の反映は Windows 実機での確認が必要（`docs/term-gui-verification.md`）。
+  当初計画の「冒頭のスパイク確認」は、実機なしでは実施できないためチェックリスト側に移した。
 - **段階3**: 磨き込みとコネクタ拡張。
   ウィンドウ単位のキャプチャとフォーカス、利用側コネクタ（`client.py`）への `term` / `gui` コマンド追加、利用ドキュメント更新。
 
