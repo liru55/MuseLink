@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Clock, FolderOpen, ShieldAlert, Terminal } from "lucide-react";
+import { Clock, FolderOpen, Monitor, ShieldAlert, Terminal } from "lucide-react";
 import { useLanguage, type Translate } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
-import type { ApprovalDecision, ApprovalView, BridgeModel, TermApprovalView } from "@/lib/use-bridge";
+import type { ApprovalDecision, ApprovalView, BridgeModel, GuiApprovalView, TermApprovalView } from "@/lib/use-bridge";
 
 const riskTagLabels = {
   sensitive_path: "涉及敏感目录",
@@ -320,8 +320,126 @@ function TermApprovalDialog({ bridge }: { bridge: BridgeModel }) {
   );
 }
 
+function GuiApprovalDialog({ bridge }: { bridge: BridgeModel }) {
+  const { t } = useLanguage();
+  const approvals = bridge.snapshot?.gui_pending_approvals ?? [];
+  const current: GuiApprovalView | null = approvals[0] ?? null;
+  const [now, setNow] = useState(() => Date.now());
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!current) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [current?.id]);
+
+  if (!current) return null;
+
+  const remaining = Math.max(0, Math.ceil((current.expires_at_ms - now) / 1000));
+  const expired = remaining <= 0;
+  const disabled = submitting || !!bridge.busy || expired;
+
+  const decide = async (decision: ApprovalDecision) => {
+    if (disabled) return;
+    setSubmitting(true);
+    try {
+      await bridge.run(
+        t("正在处理画面操作审批"),
+        "resolve_gui_approval",
+        { id: current.id, decision },
+        decision === "deny" ? t("已拒绝该画面操作会话") : t("已允许本次画面操作会话"),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={() => undefined}>
+      <DialogContent
+        showCloseButton={false}
+        onEscapeKeyDown={(event) => {
+          event.preventDefault();
+          void decide("deny");
+        }}
+        onPointerDownOutside={(event) => event.preventDefault()}
+        className="max-w-lg"
+      >
+        <DialogHeader>
+          <div className="flex flex-wrap items-center gap-2">
+            <ShieldAlert className="size-4 shrink-0" />
+            <DialogTitle>{t("允许 Muse 查看并操作本机画面？")}</DialogTitle>
+            {approvals.length > 1 ? (
+              <Badge variant="outline">1 / {approvals.length}</Badge>
+            ) : null}
+          </div>
+          <DialogDescription>
+            {t("确认后，Muse 将能看到本机画面（截图）并发送鼠标与键盘输入。画面可能包含隐私内容，请确认当前画面没有不应被看到的内容后再放行。")}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex flex-col gap-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="destructive">{t("画面显示与操作（高风险）")}</Badge>
+            <span className="ml-auto inline-flex items-center gap-1 text-caption tabular-nums text-muted-foreground">
+              <Clock className="size-3.5" />
+              {t("剩余 {0} 秒", remaining)}
+            </span>
+          </div>
+
+          <div className="flex flex-col gap-1 rounded-md border bg-muted/40 p-3">
+            <span className="inline-flex items-center gap-1.5 text-caption text-muted-foreground">
+              <Monitor className="size-3.5" />
+              {t("会话时限")}
+            </span>
+            <span className="text-caption text-foreground">
+              {t("空闲 {0} 分钟或持续 {1} 分钟后自动结束", Math.round(current.idle_timeout_sec / 60), Math.round(current.max_lifetime_sec / 60))}
+            </span>
+            <span className="text-caption text-muted-foreground">
+              {t("截图只在内存中生成并返回，不会保存到本机磁盘。")}
+            </span>
+          </div>
+
+          {current.reason ? (
+            <>
+              <Separator />
+              <div className="flex flex-col gap-1 text-caption">
+                <span className="text-muted-foreground">
+                  {t("来自 Muse 的说明（仅供参考）")}
+                </span>
+                <p className="break-words text-foreground">{current.reason}</p>
+              </div>
+            </>
+          ) : null}
+        </div>
+
+        <DialogFooter className="flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={disabled}
+            onClick={() => void decide("deny")}
+          >
+            {t("拒绝")}
+          </Button>
+          <Button
+            type="button"
+            disabled={disabled}
+            onClick={() => void decide("allow_once")}
+          >
+            {t("仅允许本次")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
   const hasExec = (bridge.snapshot?.pending_approvals ?? []).length > 0;
   if (hasExec) return <ExecApprovalDialog bridge={bridge} />;
-  return <TermApprovalDialog bridge={bridge} />;
+  const hasTerm = (bridge.snapshot?.term_pending_approvals ?? []).length > 0;
+  if (hasTerm) return <TermApprovalDialog bridge={bridge} />;
+  return <GuiApprovalDialog bridge={bridge} />;
 }

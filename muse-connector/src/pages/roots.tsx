@@ -30,6 +30,8 @@ export default function Roots({
   const execSessions = snapshot.exec_sessions;
   const termEnabled = snapshot.terminal_enabled;
   const termSessions = snapshot.term_sessions;
+  const guiEnabled = snapshot.gui_enabled;
+  const guiSessions = snapshot.gui_sessions;
 
   return (
     <div className="page-stack">
@@ -141,6 +143,61 @@ export default function Roots({
                     }}
                   />
                 </div>
+              </div>
+              <div className="flex flex-col gap-2.5 rounded-md border px-3.5 py-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label htmlFor="gui-enabled-switch" className="text-sm font-medium text-foreground">
+                        {t("允许 Muse 操作本机画面")}
+                      </label>
+                      <Badge variant="outline">{guiEnabled ? t("高风险") : t("已关闭")}</Badge>
+                    </div>
+                    <p className="text-caption text-muted-foreground">
+                      {t("开启后，Muse 可申请查看本机画面并发送鼠标与键盘输入（例如操作只能通过画面使用的应用）。每次开启会话都必须在本机弹窗确认，会话空闲 5 分钟或持续 15 分钟后自动结束。截图只在内存中生成并返回，不会保存到本机磁盘。关闭开关会立即终止所有画面操作会话。")}
+                    </p>
+                  </div>
+                  <Switch
+                    id="gui-enabled-switch"
+                    checked={guiEnabled}
+                    disabled={busy}
+                    onCheckedChange={(next) => {
+                      if (next) {
+                        confirm({
+                          title: t("开启 Muse 画面操作？"),
+                          description: t("开启后，持有当前 Muse 专用令牌的请求可申请画面操作会话。每次开启都会在本机弹窗确认，确认后 Muse 才能看到画面并发送输入。画面可能包含隐私内容，请谨慎放行。"),
+                          action: t("开启画面操作"),
+                          execute: async () => (await bridge.run(t("正在开启画面操作"), "set_gui_enabled", { enabled: true }, t("画面操作已开启"))).ok,
+                        });
+                      } else {
+                        void bridge.run(t("正在关闭画面操作"), "set_gui_enabled", { enabled: false }, t("画面操作已关闭，现有会话已终止"));
+                      }
+                    }}
+                  />
+                </div>
+                {guiEnabled && guiSessions.length > 0 ? (
+                  <div className="flex flex-col gap-2 border-t pt-3">
+                    <span className="text-caption text-muted-foreground">
+                      {t("当前有 {0} 个画面操作会话", guiSessions.length)}
+                    </span>
+                    {guiSessions.map((session) => (
+                      <div key={session.session_id} className="flex flex-wrap items-center justify-between gap-2">
+                        <code className="min-w-0 break-all text-caption text-foreground">
+                          {session.session_id} · {session.created_at}
+                        </code>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-status-error hover:text-status-error"
+                          disabled={busy}
+                          onClick={() => void bridge.run(t("正在结束画面操作会话"), "close_gui_session", { id: session.session_id }, t("已结束该画面操作会话"))}
+                        >
+                          {t("结束会话")}
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             </>
           ) : null}

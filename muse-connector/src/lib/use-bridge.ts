@@ -83,6 +83,21 @@ export interface TermSessionSummary {
   shell_display: string;
   created_at: string;
 }
+export interface GuiApprovalView {
+  id: string;
+  session_id: string;
+  kind: string;
+  reason: string | null;
+  idle_timeout_sec: number;
+  max_lifetime_sec: number;
+  created_at: string;
+  expires_at_ms: number;
+}
+export interface GuiSessionSummary {
+  session_id: string;
+  status: "awaiting_approval" | "active" | "closed" | "denied" | "expired" | "failed";
+  created_at: string;
+}
 export interface Snapshot {
   run_id: string; profile: "development" | "production"; initialized: boolean; fresh_setup: boolean; setup_error: string | null;
   file_token_version: string | null;
@@ -101,6 +116,8 @@ export interface Snapshot {
   exec_sessions: SessionGrantView[];
   term_pending_approvals: TermApprovalView[];
   term_sessions: TermSessionSummary[];
+  gui_pending_approvals: GuiApprovalView[];
+  gui_sessions: GuiSessionSummary[];
   home: string; config: BridgeConfig;
   desktop: { desired_enabled: boolean; provider: ProviderSettings; start_minimized: boolean; close_to_tray: boolean; permission_mode: string; language: Language; device_name: string; device_name_update?: DeviceNameUpdate | null; exec_enabled?: boolean; terminal_enabled?: boolean; gui_enabled?: boolean };
   suggested_device_name: string | null;
