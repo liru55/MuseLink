@@ -144,7 +144,11 @@ MuseLink の橋に、次の2つの「手」を足す。
   未検証: BlueStacks を含む実画面のキャプチャ可否と入力の反映は Windows 実機での確認が必要（`docs/term-gui-verification.md`）。
   当初計画の「冒頭のスパイク確認」は、実機なしでは実施できないためチェックリスト側に移した。
 - **段階3**: 磨き込みとコネクタ拡張。
-  ウィンドウ単位のキャプチャとフォーカス、利用側コネクタ（`client.py`）への `term` / `gui` コマンド追加、利用ドキュメント更新。
+  - コネクタ拡張（完了、2026-11-29）: 利用側コネクタ「Muse 本機ファイル - DESKTOP-JO83T0N」（`custom.desktop-jo83t0n`、本リポジトリ管理外）の `bin/client.py` に `term-create` / `term-output` / `term-input` / `term-resize` / `term-close` と `gui-create` / `gui-status` / `gui-close` / `gui-screenshot` / `gui-input` を追加し、`CONNECTOR.md` に使い方・承認・有効化の前提と現在の未稼働状態（実機は v0.2.1-cocoa.3 のため、新ビルド導入と PC 側での有効化が終わるまで `term_disabled` / `gui_disabled` 相当）を明記した。
+    クライアントは実装済み API の形に厳密に合わせ、検証はローカルのモック輸送テストで完結させた（実機への接続はしていない）。
+    既存のファイル系コマンドの挙動は変更していない。
+  - 残り: ウィンドウ単位のキャプチャとフォーカス等の磨き込みと、実機検証（`docs/term-gui-verification.md`）。
+    実機への新ビルド導入と PC 側での有効化も未実施。
 
 ## 壊さないもの
 
