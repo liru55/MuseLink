@@ -133,6 +133,25 @@ fn resolve_term_approval(
 fn close_term_session(id: String, state: tauri::State<'_, Services>) -> bool {
     state.close_term_session(&id)
 }
+
+#[tauri::command]
+async fn set_gui_enabled(enabled: bool, state: tauri::State<'_, Services>) -> Result<(), String> {
+    state.set_gui_enabled(enabled).await
+}
+
+#[tauri::command]
+fn resolve_gui_approval(
+    id: String,
+    decision: core::exec_runtime::ApprovalDecision,
+    state: tauri::State<'_, Services>,
+) -> Result<bool, String> {
+    state.resolve_gui_approval(&id, decision)
+}
+
+#[tauri::command]
+fn close_gui_session(id: String, state: tauri::State<'_, Services>) -> bool {
+    state.close_gui_session(&id)
+}
 #[tauri::command]
 fn resolve_exec_approval(
     id: String,
@@ -952,6 +971,9 @@ pub fn run() {
             set_terminal_enabled,
             resolve_term_approval,
             close_term_session,
+            set_gui_enabled,
+            resolve_gui_approval,
+            close_gui_session,
             resolve_exec_approval,
             revoke_exec_sessions,
             open_agent_token,

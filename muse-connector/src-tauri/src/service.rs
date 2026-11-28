@@ -8,6 +8,7 @@ use crate::core::{
     exec_runtime::{
         ApprovalDecision, ApprovalEvent, ApprovalView, AuditSink, ExecRuntime, SessionGrantView,
     },
+    gui_runtime::{GuiApprovalView, GuiCloseReason, GuiRuntime, GuiSessionSummary},
     search::{SearchRequest, SearchResponse},
     term_runtime::{
         CloseReason as TermCloseReason, TermApprovalView, TermRuntime, TermSessionSummary,
@@ -63,6 +64,8 @@ pub struct Snapshot {
     pub exec_sessions: Vec<SessionGrantView>,
     pub term_pending_approvals: Vec<TermApprovalView>,
     pub term_sessions: Vec<TermSessionSummary>,
+    pub gui_pending_approvals: Vec<GuiApprovalView>,
+    pub gui_sessions: Vec<GuiSessionSummary>,
     pub fresh_setup: bool,
     pub setup_error: Option<String>,
     pub file_token_version: Option<String>,
@@ -103,6 +106,7 @@ pub struct ServiceController {
     access: Arc<AccessRuntime>,
     exec: Arc<ExecRuntime>,
     term: Arc<TermRuntime>,
+    gui: Arc<GuiRuntime>,
     access_update: Mutex<()>,
     desktop: RwLock<DesktopState>,
     runtime: Mutex<Runtime>,
@@ -187,6 +191,11 @@ impl ServiceController {
         api.attach_term(term.clone());
         term.start_janitor();
         api.set_terminal_enabled(desktop.terminal_enabled);
+        let gui = GuiRuntime::new(desktop.gui_enabled);
+        gui.attach_audit(Arc::new(ApiAuditSink(api.clone())));
+        api.attach_gui(gui.clone());
+        gui.start_janitor();
+        api.set_gui_enabled(desktop.gui_enabled);
         let logs = Arc::new(Audit::runtime(profile.home.join("server.log")));
         logs.protect_secret(&api.token());
         if let Some(secret) = access.agent_token() {
@@ -209,6 +218,7 @@ impl ServiceController {
             access,
             exec,
             term,
+            gui,
             access_update: Mutex::new(()),
             desktop: RwLock::new(desktop),
             runtime: Mutex::new(Runtime {
@@ -273,6 +283,8 @@ impl ServiceController {
             exec_sessions: self.exec.active_sessions(),
             term_pending_approvals: self.term.pending_approvals(),
             term_sessions: self.term.active_sessions(),
+            gui_pending_approvals: self.gui.pending_approvals(),
+            gui_sessions: self.gui.active_sessions(),
             setup_error: self.setup_error.read().unwrap().clone(),
             file_token_version: if initialized {
                 token::file_version(&self.api.paths().token)
@@ -335,6 +347,7 @@ impl ServiceController {
         .map_err(|_| "Muse 文件工具凭证更新未完成".to_string())??;
         self.exec.abort_all("Muse 专用令牌已变更");
         self.term.close_all_sessions(TermCloseReason::Local);
+        self.gui.close_all_sessions(GuiCloseReason::Local);
         self.reset_agent_public_result();
         if !enabled && !self.connection_configured() && self.desktop_state().desired_enabled {
             self.toggle(false)
@@ -788,6 +801,7 @@ impl ServiceController {
         self.access.cancel_search();
         self.exec.abort_all("连接已暂停");
         self.term.close_all_sessions(TermCloseReason::Local);
+        self.gui.close_all_sessions(GuiCloseReason::Local);
         runtime.generation = runtime.generation.wrapping_add(1);
         self.publish(
             Health::Stopping,
@@ -1031,7 +1045,8 @@ impl ServiceController {
         notifier: Arc<dyn Fn(ApprovalEvent) + Send + Sync>,
     ) {
         self.exec.attach_notifier(notifier.clone());
-        self.term.attach_notifier(notifier);
+        self.term.attach_notifier(notifier.clone());
+        self.gui.attach_notifier(notifier);
     }
 
     pub async fn set_exec_enabled(&self, enabled: bool) -> Result<(), String> {
@@ -1076,24 +1091,52 @@ impl ServiceController {
     }
 
     /// Local opt-in for GUI operation sessions (docs/term-gui-design.md).
-    /// The GUI session engine lands in phase 2; this only persists the
-    /// switch and the capabilities listing.
+    /// This is only reachable from the local UI layer; no API route
+    /// calls it.
     pub async fn set_gui_enabled(&self, enabled: bool) -> Result<(), String> {
         let _operation = self.runtime.lock().await;
         self.update_desktop(|state| {
             state.gui_enabled = enabled;
             Ok(true)
         })?;
+        self.api.set_gui_enabled(enabled);
+        self.gui.set_enabled(enabled);
         self.logs.runtime_entry(
             "info",
             if enabled {
                 "GUI操作機能を有効化した（開始は毎回承認）"
             } else {
-                "GUI操作機能を無効化した"
+                "GUI操作機能を無効化し、GUIセッションを全て終了した"
             },
         );
         self.status.send_modify(|_| {});
         Ok(())
+    }
+
+    pub fn resolve_gui_approval(
+        &self,
+        id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<bool, String> {
+        let handled = self.gui.resolve_approval(id, decision)?;
+        if handled {
+            self.status.send_modify(|_| {});
+        }
+        Ok(handled)
+    }
+
+    /// Local force-close of a GUI session from the UI.
+    pub fn close_gui_session(&self, id: &str) -> bool {
+        let closed = self
+            .gui
+            .close_session(id, GuiCloseReason::Local, "desktop")
+            .is_some();
+        if closed {
+            self.logs
+                .runtime_entry("info", "GUIセッションをローカルから終了した");
+            self.status.send_modify(|_| {});
+        }
+        closed
     }
 
     pub fn resolve_exec_approval(
