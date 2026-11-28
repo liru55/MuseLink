@@ -522,6 +522,13 @@ impl TermRuntime {
         }
     }
 
+    /// Terminates every awaiting/running session without changing
+    /// the enabled flag (used when the connection pauses or the
+    /// agent credential rotates).
+    pub fn close_all_sessions(&self, reason: CloseReason) {
+        self.abort_all(reason);
+    }
+
     fn abort_all(&self, reason: CloseReason) {
         let backends: Vec<Arc<Mutex<Box<dyn TermBackend>>>> = {
             let mut state = self.state.lock().unwrap();

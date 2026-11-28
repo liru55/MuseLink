@@ -111,6 +111,28 @@ async fn set_agent_access(enabled: bool, state: tauri::State<'_, Services>) -> R
 async fn set_exec_enabled(enabled: bool, state: tauri::State<'_, Services>) -> Result<(), String> {
     state.set_exec_enabled(enabled).await
 }
+
+#[tauri::command]
+async fn set_terminal_enabled(
+    enabled: bool,
+    state: tauri::State<'_, Services>,
+) -> Result<(), String> {
+    state.set_terminal_enabled(enabled).await
+}
+
+#[tauri::command]
+fn resolve_term_approval(
+    id: String,
+    decision: core::exec_runtime::ApprovalDecision,
+    state: tauri::State<'_, Services>,
+) -> Result<bool, String> {
+    state.resolve_term_approval(&id, decision)
+}
+
+#[tauri::command]
+fn close_term_session(id: String, state: tauri::State<'_, Services>) -> bool {
+    state.close_term_session(&id)
+}
 #[tauri::command]
 fn resolve_exec_approval(
     id: String,
@@ -927,6 +949,9 @@ pub fn run() {
             rebuild_search_index,
             set_agent_access,
             set_exec_enabled,
+            set_terminal_enabled,
+            resolve_term_approval,
+            close_term_session,
             resolve_exec_approval,
             revoke_exec_sessions,
             open_agent_token,
