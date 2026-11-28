@@ -1,0 +1,116 @@
+name: Release
+
+# Build the Windows app and publish a GitHub Release.
+# Triggered by pushing a version tag (v*), or manually via workflow_dispatch
+# (manual runs only build and upload workflow artifacts; no Release is made).
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and release (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: muse-connector/pnpm-lock.yaml
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: muse-connector/src-tauri
+
+      - name: Install locked dependencies
+        run: pnpm -C muse-connector install --frozen-lockfile
+
+      - name: Read app version
+        id: version
+        shell: pwsh
+        run: |
+          $config = Get-Content -LiteralPath 'muse-connector/src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          "version=$($config.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "App version: $($config.version)"
+
+      - name: Build app executable
+        run: pnpm -C muse-connector tauri build --no-bundle
+
+      - name: Package portable build and NSIS installer
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $assets = Join-Path $PWD 'release-assets'
+          $null = [IO.Directory]::CreateDirectory($assets)
+          $exe = Join-Path $PWD 'muse-connector/src-tauri/target/release/muse-connector.exe'
+          $portableDir = Join-Path $assets 'portable'
+          $installer = Join-Path $assets "MuseLink-$version-windows-x64-setup.exe"
+          & 'muse-connector/scripts/package-portable.ps1' -ConnectorExe $exe -Destination $portableDir -NsisDestination $installer
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging failed.' }
+          $zip = Join-Path $assets "MuseLink-$version-windows-x64-portable.zip"
+          Compress-Archive -Path (Join-Path $portableDir '*') -DestinationPath $zip
+          Remove-Item -LiteralPath $portableDir -Recurse -Force
+
+      - name: Write SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $assets = Join-Path $PWD 'release-assets'
+          $lines = Get-ChildItem -LiteralPath $assets -File |
+            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
+            Sort-Object Name |
+            ForEach-Object { "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
+          [IO.File]::WriteAllLines((Join-Path $assets 'SHA256SUMS.txt'), $lines)
+          Get-Content -LiteralPath (Join-Path $assets 'SHA256SUMS.txt')
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: muselink-windows-${{ steps.version.outputs.version }}
+          path: release-assets/
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: MuseLink ${{ github.ref_name }}
+          body: |
+            liru55 fork のカスタマイズ版 MuseLink（upstream v0.2.1 ベース）です。
+
+            - Tailscale の既定は Serve（tailnet 内のみ）で、Funnel は明示的に選んだ場合だけ有効になります（選択時に強い警告を表示）。
+            - トークンファイルには所有ユーザー限定の DACL を適用し、失敗時はファイルを残しません。
+            - 初期状態では共有フォルダはありません。
+
+            **注意：このビルドはコード署名されていません。** Windows が発行元不明の警告を表示することがあります。ダウンロードしたファイルは `SHA256SUMS.txt` で検証してください。
+
+            ---
+
+            Customized fork build of MuseLink (based on upstream v0.2.1): Tailscale Serve (tailnet only) by default, Funnel opt-in with a strong warning, owner-only DACL on the token file, and no folders shared by default. **These builds are unsigned**; Windows may show an unknown publisher prompt. Verify downloads against `SHA256SUMS.txt`.
+          files: |
+            release-assets/MuseLink-${{ steps.version.outputs.version }}-windows-x64-setup.exe
+            release-assets/MuseLink-${{ steps.version.outputs.version }}-windows-x64-portable.zip
+            release-assets/SHA256SUMS.txt
+          fail_on_unmatched_files: true
