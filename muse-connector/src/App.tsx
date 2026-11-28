@@ -40,7 +40,7 @@ function shouldResumeGuide(key: string, useLegacy: boolean) {
 
 export default function App() {
   const bridge = useBridge();
-  return <LanguageProvider language={bridge.snapshot?.desktop.language ?? "zh-CN"}>
+  return <LanguageProvider language={bridge.snapshot?.desktop.language ?? "ja"}>
     <AppContent bridge={bridge} />
   </LanguageProvider>;
 }
