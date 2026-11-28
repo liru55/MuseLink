@@ -16,6 +16,7 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ### Features
 - **Japanese UI localization**: Japanese is now available as a display language and is this fork's first-run default (a saved language preference is still respected). Covers all 581 UI catalog keys, the Rust-side tray menu and file dialog strings, and Japanese connection and rename briefs for Muse.
+- **Terminal / GUI operation scaffold (unreleased, phase 1a)**: Added the design document `docs/term-gui-design.md` and independent opt-in switches for terminal and GUI operation (`terminal_enabled` / `gui_enabled`, default off, enabling is local-UI-only). The capabilities tools list gains `term` / `gui` only while the matching switch is on. Added the `/agent/v1/term/sessions` endpoints (create, output, input, resize, close) as stubs: `403 term_disabled` while off and `501 term_not_implemented` while on, until the session engine lands. The ConPTY terminal engine follows in phase 1b and GUI operation in phase 2.
 
 ### CI / Release
 - Added a tag-triggered Release workflow (`.github/workflows/release.yml`) that builds the Windows app on `windows-latest`, packages the portable zip and NSIS installer, and publishes a GitHub Release with `SHA256SUMS.txt`. Builds are unsigned.

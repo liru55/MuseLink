@@ -16,6 +16,7 @@
 
 ### 機能
 - **日本語 UI を追加**：表示言語に日本語を追加し、この fork では初回起動時の既定言語を日本語にした（保存済みの言語設定はそのまま尊重される）。UI カタログ全 581 キーに加え、トレイメニューやファイルダイアログなど Rust 側の文案、Muse へ渡す接続ブリーフと改名ブリーフも日本語化した。
+- **ターミナル / GUI 操作拡張の足場（未リリース・段階1a）**：設計ドキュメント `docs/term-gui-design.md` を追加し、ターミナルと GUI 操作それぞれの有効化スイッチ（`terminal_enabled` / `gui_enabled`、既定オフ、有効化はローカル UI からのみ）を設定に追加した。有効時のみ capabilities の tools に `term` / `gui` が載る。`/agent/v1/term/sessions` 系のエンドポイント（開始・出力取得・入力・リサイズ・終了）を追加したが、セッション基盤はまだ未実装で、無効時は `403 term_disabled`、有効時は `501 term_not_implemented` を返す。ConPTY によるターミナル本実装は段階1b、GUI 操作は段階2で実装する。
 
 ### CI / 发布
 - 新增按标签触发的 Release 工作流（`.github/workflows/release.yml`）：在 `windows-latest` 上构建 Windows 应用，打包免安装 zip 与 NSIS 安装版，并自动创建附带 `SHA256SUMS.txt` 的 GitHub Release。构建未签名。
