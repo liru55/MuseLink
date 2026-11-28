@@ -37,6 +37,9 @@ use super::audit::{Audit, AuditEntry, now_iso};
 use super::config::BridgeConfig;
 use super::exec_policy::ExecRequest;
 use super::exec_runtime::{ExecJobStatus, ExecRuntime, ExecSubmitError, MAX_STATUS_WAIT_MS};
+use super::gui_runtime::{
+    GuiCloseReason, GuiCreateRequest, GuiInputEvent, GuiIoError, GuiRuntime, GuiSubmitError,
+};
 use super::handle;
 use super::path_guard;
 use super::search::{SearchError, SearchRequest};
@@ -190,6 +193,11 @@ struct Inner {
     /// Mirrors DesktopState::terminal_enabled; false until the service
     /// layer applies the saved local setting.
     term_enabled: AtomicBool,
+    gui: std::sync::OnceLock<Arc<GuiRuntime>>,
+    /// Local opt-in for the GUI operation endpoints. Same rule as the
+    /// terminal: only the service layer applies the saved local
+    /// setting; no API route can turn this on.
+    gui_enabled: AtomicBool,
     device_names: std::sync::OnceLock<std::sync::Weak<crate::service::ServiceController>>,
 }
 
@@ -225,6 +233,8 @@ impl ApiState {
                     exec: std::sync::OnceLock::new(),
                     term: std::sync::OnceLock::new(),
                     term_enabled: AtomicBool::new(false),
+                    gui: std::sync::OnceLock::new(),
+                    gui_enabled: AtomicBool::new(false),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -260,6 +270,8 @@ impl ApiState {
                     exec: std::sync::OnceLock::new(),
                     term: std::sync::OnceLock::new(),
                     term_enabled: AtomicBool::new(false),
+                    gui: std::sync::OnceLock::new(),
+                    gui_enabled: AtomicBool::new(false),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -311,6 +323,18 @@ impl ApiState {
     }
     pub(crate) fn terminal_enabled(&self) -> bool {
         self.inner.term_enabled.load(Ordering::Relaxed)
+    }
+    pub(crate) fn attach_gui(&self, gui: Arc<GuiRuntime>) {
+        let _ = self.inner.gui.set(gui);
+    }
+    /// Applies the locally saved GUI opt-in (DesktopState). Only the
+    /// service layer calls this, from local state; there is no API
+    /// route that can turn GUI operation on.
+    pub(crate) fn set_gui_enabled(&self, enabled: bool) {
+        self.inner.gui_enabled.store(enabled, Ordering::Relaxed);
+    }
+    pub(crate) fn gui_enabled(&self) -> bool {
+        self.inner.gui_enabled.load(Ordering::Relaxed)
     }
     pub(crate) fn attach_device_names(
         &self,
@@ -633,6 +657,13 @@ pub fn router(state: ApiState) -> Router {
         )
         .route("/term/sessions/{id}/input", post(agent_term_input))
         .route("/term/sessions/{id}/resize", post(agent_term_resize))
+        .route("/gui/sessions", post(agent_gui_create))
+        .route(
+            "/gui/sessions/{id}",
+            get(agent_gui_status).delete(agent_gui_close),
+        )
+        .route("/gui/sessions/{id}/screenshot", get(agent_gui_screenshot))
+        .route("/gui/sessions/{id}/input", post(agent_gui_input))
         .route("/device-name/confirm", post(confirm_device_name))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
@@ -1675,6 +1706,300 @@ async fn agent_term_close(
     .await
 }
 
+// ---------- GUI operation (phase 2: capture + SendInput, always approved) ----------
+//
+// Gate order mirrors term: while the local opt-in is off every gui
+// endpoint answers 403 `gui_disabled`; while it is on but no session
+// runtime is attached they answer 501 `gui_not_implemented`.
+// Session-state errors are consistent across endpoints: unknown id
+// -> 404, terminal state -> 410, awaiting approval -> 409.
+
+fn gui_gate(
+    state: &ApiState,
+    parts: &axum::http::request::Parts,
+) -> Result<Arc<GuiRuntime>, Response> {
+    if !state.gui_enabled() {
+        return Err(respond(
+            state,
+            parts,
+            403,
+            json!({"error": "gui_disabled", "message": "GUI operation is disabled"}),
+            true,
+            None,
+            None,
+            None,
+        ));
+    }
+    match state.inner.gui.get().cloned() {
+        Some(gui) if gui.is_enabled() => Ok(gui),
+        Some(_) => Err(respond(
+            state,
+            parts,
+            403,
+            json!({"error": "gui_disabled", "message": "GUI operation is disabled"}),
+            true,
+            None,
+            None,
+            None,
+        )),
+        None => Err(respond(
+            state,
+            parts,
+            501,
+            json!({"error": "gui_not_implemented", "message": "GUI operation sessions are not implemented yet"}),
+            true,
+            None,
+            None,
+            None,
+        )),
+    }
+}
+
+fn gui_io_error_response(
+    state: &ApiState,
+    parts: &axum::http::request::Parts,
+    session_id: &str,
+    err: GuiIoError,
+) -> Response {
+    match err {
+        GuiIoError::NotFound => respond(
+            state,
+            parts,
+            404,
+            json!({"error": "session not found"}),
+            true,
+            None,
+            Some(session_id),
+            None,
+        ),
+        GuiIoError::Gone => respond(
+            state,
+            parts,
+            410,
+            json!({"error": "session has ended"}),
+            true,
+            None,
+            Some(session_id),
+            None,
+        ),
+        GuiIoError::NotActive => respond(
+            state,
+            parts,
+            409,
+            json!({"error": "session not active"}),
+            true,
+            None,
+            Some(session_id),
+            None,
+        ),
+        GuiIoError::Invalid(message) => respond(
+            state,
+            parts,
+            400,
+            json!({"error": message}),
+            true,
+            None,
+            Some(session_id),
+            None,
+        ),
+        GuiIoError::Failed(message) => respond(
+            state,
+            parts,
+            500,
+            json!({"error": message}),
+            true,
+            None,
+            Some(session_id),
+            None,
+        ),
+    }
+}
+
+async fn agent_gui_create(State(state): State<ApiState>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = match post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = reject_changed_credential(&state, &parts) {
+            return response;
+        }
+        let gui = match gui_gate(&state, &parts) {
+            Ok(gui) => gui,
+            Err(response) => return response,
+        };
+        // An empty body is a valid create request (all fields optional).
+        let gui_req = if body.is_null() {
+            GuiCreateRequest::default()
+        } else {
+            match serde_json::from_value::<GuiCreateRequest>(body) {
+                Ok(req) => req,
+                Err(_) => {
+                    return post_failure_sync(&state, &parts, 400, "invalid gui request");
+                }
+            }
+        };
+        let client = client_of(&parts);
+        match gui.submit(gui_req, &client) {
+            Ok((code, view)) => exec_no_store_response(code, &view),
+            Err(GuiSubmitError::Disabled) => respond(
+                &state,
+                &parts,
+                403,
+                json!({"error": "gui_disabled", "message": "GUI operation is disabled"}),
+                true,
+                None,
+                None,
+                None,
+            ),
+            Err(GuiSubmitError::Invalid(message)) => respond(
+                &state,
+                &parts,
+                400,
+                json!({"error": message}),
+                true,
+                None,
+                None,
+                None,
+            ),
+            Err(GuiSubmitError::Busy) => respond(
+                &state,
+                &parts,
+                429,
+                json!({"error": "too many GUI sessions; retry shortly"}),
+                true,
+                None,
+                None,
+                None,
+            ),
+        }
+    })
+    .await
+}
+
+async fn agent_gui_status(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = get_auth_failure(&state, &parts) {
+            return response;
+        }
+        let gui = match gui_gate(&state, &parts) {
+            Ok(gui) => gui,
+            Err(response) => return response,
+        };
+        match gui.get_session(&id) {
+            Some(view) => exec_no_store_response(200, &view),
+            None => respond(
+                &state,
+                &parts,
+                404,
+                json!({"error": "session not found"}),
+                true,
+                None,
+                Some(&id),
+                None,
+            ),
+        }
+    })
+    .await
+}
+
+async fn agent_gui_screenshot(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = get_auth_failure(&state, &parts) {
+            return response;
+        }
+        let gui = match gui_gate(&state, &parts) {
+            Ok(gui) => gui,
+            Err(response) => return response,
+        };
+        match gui.screenshot(&id) {
+            Ok(view) => exec_no_store_response(200, &view),
+            Err(err) => gui_io_error_response(&state, &parts, &id, err),
+        }
+    })
+    .await
+}
+
+async fn agent_gui_input(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = match post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = reject_changed_credential(&state, &parts) {
+            return response;
+        }
+        let gui = match gui_gate(&state, &parts) {
+            Ok(gui) => gui,
+            Err(response) => return response,
+        };
+        let Some(events_value) = body.get("events") else {
+            return post_failure_sync(&state, &parts, 400, "missing events");
+        };
+        let Ok(events) = serde_json::from_value::<Vec<GuiInputEvent>>(events_value.clone()) else {
+            return post_failure_sync(&state, &parts, 400, "invalid input events");
+        };
+        match gui.send_input(&id, &events) {
+            Ok(view) => exec_no_store_response(200, &view),
+            Err(err) => gui_io_error_response(&state, &parts, &id, err),
+        }
+    })
+    .await
+}
+
+async fn agent_gui_close(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = get_auth_failure(&state, &parts) {
+            return response;
+        }
+        let gui = match gui_gate(&state, &parts) {
+            Ok(gui) => gui,
+            Err(response) => return response,
+        };
+        let client = client_of(&parts);
+        match gui.close_session(&id, GuiCloseReason::Client, &client) {
+            Some(view) => exec_no_store_response(200, &view),
+            None => respond(
+                &state,
+                &parts,
+                404,
+                json!({"error": "session not found"}),
+                true,
+                None,
+                Some(&id),
+                None,
+            ),
+        }
+    })
+    .await
+}
+
 fn post_failure_sync(
     state: &ApiState,
     parts: &axum::http::request::Parts,
@@ -2561,6 +2886,291 @@ mod tests {
             &e.app,
             "GET",
             &format!("/agent/v1/term/sessions/{denied_id}"),
+            auth,
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["status"], "denied");
+    }
+
+    #[tokio::test]
+    async fn agent_gui_endpoints_follow_gui_toggle() {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use crate::profile::{ProfileKind, RuntimeProfile};
+
+        let e = setup(false, default_opts());
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: e.root.parent().unwrap().join("agent-gui"),
+            onboarding_qa: false,
+        };
+        let fixture = profile.home.join("files");
+        std::fs::create_dir_all(&fixture).unwrap();
+        let (access, error) = AccessRuntime::open(&profile);
+        assert!(error.is_none());
+        e.state.attach_access(access.clone());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Full,
+            roots: [("fixture".into(), fixture.clone())].into(),
+            search: GrantScope::AllLocal,
+            read: GrantScope::Folders,
+            ..Default::default()
+        };
+        access.validate(&policy).unwrap();
+        access.save(policy, false).unwrap();
+        access
+            .issue_agent_token(|key| e.state.audit().protect_secret(key))
+            .unwrap();
+        let agent_token = access.agent_token().unwrap();
+        let auth = Some(agent_token.as_str());
+
+        // Unauthenticated calls are rejected before the toggle is consulted.
+        let (code, _, _) = call(&e.app, "POST", "/agent/v1/gui/sessions", None, "{}").await;
+        assert_eq!(code, 401);
+
+        // Toggle off (the default): every gui endpoint answers gui_disabled.
+        for (method, uri) in [
+            ("POST", "/agent/v1/gui/sessions"),
+            ("GET", "/agent/v1/gui/sessions/s1"),
+            ("GET", "/agent/v1/gui/sessions/s1/screenshot"),
+            ("POST", "/agent/v1/gui/sessions/s1/input"),
+            ("DELETE", "/agent/v1/gui/sessions/s1"),
+        ] {
+            let (code, body, _) = call(&e.app, method, uri, auth, "{}").await;
+            assert_eq!(code, 403, "{method} {uri}");
+            assert_eq!(body["error"], "gui_disabled", "{method} {uri}");
+        }
+
+        // Toggle on but no session runtime attached: answers 501.
+        e.state.set_gui_enabled(true);
+        for (method, uri) in [
+            ("POST", "/agent/v1/gui/sessions"),
+            ("GET", "/agent/v1/gui/sessions/s1"),
+            ("GET", "/agent/v1/gui/sessions/s1/screenshot"),
+            ("POST", "/agent/v1/gui/sessions/s1/input"),
+            ("DELETE", "/agent/v1/gui/sessions/s1"),
+        ] {
+            let (code, body, _) = call(&e.app, method, uri, auth, "{}").await;
+            assert_eq!(code, 501, "{method} {uri}");
+            assert_eq!(body["error"], "gui_not_implemented", "{method} {uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_gui_session_full_flow_with_fake_backend() {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use super::super::exec_runtime::ApprovalDecision;
+        use super::super::gui_runtime::{
+            CapturedFrame, GuiBackend, GuiBackendFactory, GuiRuntime, PlannedInput, ScreenMetrics,
+        };
+        use crate::profile::{ProfileKind, RuntimeProfile};
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        struct FakeBackend {
+            created: Arc<AtomicBool>,
+            captures: Arc<AtomicUsize>,
+            inputs: Arc<std::sync::Mutex<Vec<PlannedInput>>>,
+        }
+        impl GuiBackend for FakeBackend {
+            fn metrics(&self) -> std::io::Result<ScreenMetrics> {
+                Ok(ScreenMetrics {
+                    width: 800,
+                    height: 600,
+                    origin_x: 0,
+                    origin_y: 0,
+                })
+            }
+            fn capture(&mut self) -> std::io::Result<CapturedFrame> {
+                self.captures.fetch_add(1, Ordering::SeqCst);
+                let mut rgba = vec![0u8; 4 * 4 * 4];
+                rgba[1] = 42;
+                Ok(CapturedFrame {
+                    width: 4,
+                    height: 4,
+                    origin_x: 0,
+                    origin_y: 0,
+                    rgba,
+                    captured_at: super::super::audit::now_iso(),
+                })
+            }
+            fn send_input(&mut self, plans: &[PlannedInput]) -> std::io::Result<()> {
+                self.inputs.lock().unwrap().extend_from_slice(plans);
+                Ok(())
+            }
+        }
+
+        let e = setup(false, default_opts());
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: e.root.parent().unwrap().join("agent-gui-flow"),
+            onboarding_qa: false,
+        };
+        let fixture = profile.home.join("files");
+        std::fs::create_dir_all(&fixture).unwrap();
+        let (access, error) = AccessRuntime::open(&profile);
+        assert!(error.is_none());
+        e.state.attach_access(access.clone());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Full,
+            roots: [("fixture".into(), fixture.clone())].into(),
+            search: GrantScope::AllLocal,
+            read: GrantScope::Folders,
+            ..Default::default()
+        };
+        access.validate(&policy).unwrap();
+        access.save(policy, false).unwrap();
+        access
+            .issue_agent_token(|key| e.state.audit().protect_secret(key))
+            .unwrap();
+        let agent_token = access.agent_token().unwrap();
+        let auth = Some(agent_token.as_str());
+
+        let created = Arc::new(AtomicBool::new(false));
+        let captures = Arc::new(AtomicUsize::new(0));
+        let inputs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let factory: GuiBackendFactory = {
+            let created = created.clone();
+            let captures = captures.clone();
+            let inputs = inputs.clone();
+            Arc::new(move || {
+                created.store(true, Ordering::SeqCst);
+                Ok(Box::new(FakeBackend {
+                    created: created.clone(),
+                    captures: captures.clone(),
+                    inputs: inputs.clone(),
+                }) as Box<dyn GuiBackend>)
+            })
+        };
+        let gui = GuiRuntime::with_factory(true, factory);
+        e.state.attach_gui(gui.clone());
+        e.state.set_gui_enabled(true);
+
+        // Create -> awaiting approval; no backend exists yet.
+        let (code, body, _) = call(
+            &e.app,
+            "POST",
+            "/agent/v1/gui/sessions",
+            auth,
+            r#"{"reason":"check the emulator"}"#,
+        )
+        .await;
+        assert_eq!(code, 202, "{body}");
+        assert_eq!(body["status"], "awaiting_approval");
+        let session_id = body["session_id"].as_str().unwrap().to_string();
+        let approval_id = body["approval"]["id"].as_str().unwrap().to_string();
+        assert!(!created.load(Ordering::SeqCst));
+
+        // Screenshot before approval -> 409, and nothing is captured.
+        let (code, _, _) = call(
+            &e.app,
+            "GET",
+            &format!("/agent/v1/gui/sessions/{session_id}/screenshot"),
+            auth,
+            "",
+        )
+        .await;
+        assert_eq!(code, 409);
+        assert_eq!(captures.load(Ordering::SeqCst), 0);
+
+        // Approve -> active; screenshot and input flow.
+        assert!(
+            gui.resolve_approval(&approval_id, ApprovalDecision::AllowOnce)
+                .unwrap()
+        );
+        assert!(created.load(Ordering::SeqCst));
+        let (code, body, _) = call(
+            &e.app,
+            "GET",
+            &format!("/agent/v1/gui/sessions/{session_id}"),
+            auth,
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["status"], "active");
+
+        let (code, body, _) = call(
+            &e.app,
+            "GET",
+            &format!("/agent/v1/gui/sessions/{session_id}/screenshot"),
+            auth,
+            "",
+        )
+        .await;
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["width"], 4);
+        assert_eq!(body["possibly_blank"], false);
+        assert!(body["png_base64"].as_str().unwrap().len() > 20);
+
+        let (code, _, _) = call(
+            &e.app,
+            "POST",
+            &format!("/agent/v1/gui/sessions/{session_id}/input"),
+            auth,
+            r#"{"events":[{"type":"mouse_move","x":10,"y":10},{"type":"key","key":"enter"}]}"#,
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(inputs.lock().unwrap().len(), 3);
+
+        // Out-of-bounds coordinates are rejected as 400.
+        let (code, _, _) = call(
+            &e.app,
+            "POST",
+            &format!("/agent/v1/gui/sessions/{session_id}/input"),
+            auth,
+            r#"{"events":[{"type":"mouse_move","x":900,"y":10}]}"#,
+        )
+        .await;
+        assert_eq!(code, 400);
+
+        // Close -> terminal; further operations answer 410.
+        let (code, body, _) = call(
+            &e.app,
+            "DELETE",
+            &format!("/agent/v1/gui/sessions/{session_id}"),
+            auth,
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["status"], "closed");
+        assert_eq!(body["close_reason"], "client");
+        let (code, _, _) = call(
+            &e.app,
+            "GET",
+            &format!("/agent/v1/gui/sessions/{session_id}/screenshot"),
+            auth,
+            "",
+        )
+        .await;
+        assert_eq!(code, 410);
+        let (code, _, _) = call(
+            &e.app,
+            "GET",
+            "/agent/v1/gui/sessions/gui_missing",
+            auth,
+            "",
+        )
+        .await;
+        assert_eq!(code, 404);
+
+        // Denied starts never create a backend.
+        created.store(false, Ordering::SeqCst);
+        let (code, body, _) = call(&e.app, "POST", "/agent/v1/gui/sessions", auth, "{}").await;
+        assert_eq!(code, 202);
+        let denied_id = body["session_id"].as_str().unwrap().to_string();
+        let denied_apr = body["approval"]["id"].as_str().unwrap().to_string();
+        assert!(
+            gui.resolve_approval(&denied_apr, ApprovalDecision::Deny)
+                .unwrap()
+        );
+        assert!(!created.load(Ordering::SeqCst));
+        let (code, body, _) = call(
+            &e.app,
+            "GET",
+            &format!("/agent/v1/gui/sessions/{denied_id}"),
             auth,
             "",
         )
