@@ -54,6 +54,8 @@ pub struct Snapshot {
     pub agent_ready: bool,
     pub agent_token_version: Option<String>,
     pub exec_enabled: bool,
+    pub terminal_enabled: bool,
+    pub gui_enabled: bool,
     pub pending_approvals: Vec<ApprovalView>,
     pub exec_sessions: Vec<SessionGrantView>,
     pub fresh_setup: bool,
@@ -145,6 +147,8 @@ impl ServiceController {
             port: profile.default_port(),
             read_only: true,
             roots: Default::default(),
+            terminal_enabled: false,
+            gui_enabled: false,
         });
         let desktop = desktop.unwrap_or_else(|e| {
             setup_error = Some(e);
@@ -172,6 +176,7 @@ impl ServiceController {
         let exec = ExecRuntime::new(&profile.home, desktop.exec_enabled);
         exec.attach_audit(Arc::new(ApiAuditSink(api.clone())));
         api.attach_exec(exec.clone());
+        api.set_terminal_enabled(desktop.terminal_enabled);
         let logs = Arc::new(Audit::runtime(profile.home.join("server.log")));
         logs.protect_secret(&api.token());
         if let Some(secret) = access.agent_token() {
@@ -251,6 +256,8 @@ impl ServiceController {
                 .then(|| token::file_version(self.access.agent_token_path()))
                 .flatten(),
             exec_enabled: self.exec.is_enabled(),
+            terminal_enabled: self.desktop_state().terminal_enabled,
+            gui_enabled: self.desktop_state().gui_enabled,
             pending_approvals: self.exec.pending_approvals(),
             exec_sessions: self.exec.active_sessions(),
             setup_error: self.setup_error.read().unwrap().clone(),
@@ -271,6 +278,8 @@ impl ServiceController {
             capabilities: crate::capabilities::file_tools_boundary(
                 agent_ready,
                 self.exec.is_enabled(),
+                self.desktop_state().terminal_enabled,
+                self.desktop_state().gui_enabled,
             ),
             version: env!("CARGO_PKG_VERSION"),
             log_bytes: self
@@ -394,6 +403,8 @@ impl ServiceController {
                 port: self.api.config_snapshot().port,
                 roots: policy.roots.clone(),
                 read_only: true,
+                terminal_enabled: self.api.config_snapshot().terminal_enabled,
+                gui_enabled: self.api.config_snapshot().gui_enabled,
             })
             .await?;
         }
@@ -1020,6 +1031,48 @@ impl ServiceController {
                 "命令执行能力已开启（默认运行于写受限沙箱）"
             } else {
                 "命令执行能力已关闭，待审批项与运行中任务已中止"
+            },
+        );
+        self.status.send_modify(|_| {});
+        Ok(())
+    }
+
+    /// Local opt-in for terminal sessions (docs/term-gui-design.md). This
+    /// is only reachable from the local UI layer; no API route calls it.
+    pub async fn set_terminal_enabled(&self, enabled: bool) -> Result<(), String> {
+        let _operation = self.runtime.lock().await;
+        self.update_desktop(|state| {
+            state.terminal_enabled = enabled;
+            Ok(true)
+        })?;
+        self.api.set_terminal_enabled(enabled);
+        self.logs.runtime_entry(
+            "info",
+            if enabled {
+                "ターミナル機能を有効化した（開始は毎回承認、サンドボックスなし）"
+            } else {
+                "ターミナル機能を無効化した"
+            },
+        );
+        self.status.send_modify(|_| {});
+        Ok(())
+    }
+
+    /// Local opt-in for GUI operation sessions (docs/term-gui-design.md).
+    /// The GUI session engine lands in phase 2; this only persists the
+    /// switch and the capabilities listing.
+    pub async fn set_gui_enabled(&self, enabled: bool) -> Result<(), String> {
+        let _operation = self.runtime.lock().await;
+        self.update_desktop(|state| {
+            state.gui_enabled = enabled;
+            Ok(true)
+        })?;
+        self.logs.runtime_entry(
+            "info",
+            if enabled {
+                "GUI操作機能を有効化した（開始は毎回承認）"
+            } else {
+                "GUI操作機能を無効化した"
             },
         );
         self.status.send_modify(|_| {});

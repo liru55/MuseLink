@@ -102,6 +102,12 @@ pub struct DesktopState {
     pub device_name: String,
     pub device_name_update: Option<DeviceNameUpdate>,
     pub exec_enabled: bool,
+    /// Interactive terminal over /agent/v1 (docs/term-gui-design.md).
+    /// Defaults to off; enabling is a local-UI-only action.
+    pub terminal_enabled: bool,
+    /// GUI operation over /agent/v1 (docs/term-gui-design.md).
+    /// Defaults to off; enabling is a local-UI-only action.
+    pub gui_enabled: bool,
     pub permission_mode: String,
     pub capabilities: Vec<String>,
     pub agent_token_ref: Option<String>,
@@ -118,6 +124,8 @@ impl Default for DesktopState {
             device_name: String::new(),
             device_name_update: None,
             exec_enabled: false,
+            terminal_enabled: false,
+            gui_enabled: false,
             permission_mode: "request_approval".into(),
             capabilities: vec![],
             agent_token_ref: None,
@@ -301,6 +309,8 @@ impl RuntimeProfile {
                 port: 18795,
                 read_only: true,
                 roots: [("development".into(), root)].into(),
+                terminal_enabled: false,
+                gui_enabled: false,
             };
             cfg.save_to(&self.config_path())
                 .map_err(|e| e.to_string())?;
@@ -362,10 +372,7 @@ mod tests {
         assert!(!legacy.close_to_tray);
         assert_eq!(legacy.provider.kind, ProviderKind::Tailscale);
         // Legacy state without an exposure field defaults to Serve (tailnet only).
-        assert_eq!(
-            legacy.provider.tailscale_exposure,
-            TailscaleExposure::Serve
-        );
+        assert_eq!(legacy.provider.tailscale_exposure, TailscaleExposure::Serve);
         let mut funnel_state = DesktopState::default();
         funnel_state.provider.tailscale_exposure = TailscaleExposure::Funnel;
         profile.save_desktop(&funnel_state).unwrap();
@@ -375,6 +382,28 @@ mod tests {
         );
         std::fs::remove_file(profile.state_path()).unwrap();
         std::fs::remove_dir(home).unwrap();
+    }
+
+    #[test]
+    fn term_gui_toggles_default_off_for_legacy_state_and_survive_reload() {
+        let home = std::env::temp_dir().join(format!("muse-termgui-{}", token::generate()));
+        std::fs::create_dir(&home).unwrap();
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        // Legacy desktop state without the new fields loads with both off.
+        std::fs::write(profile.state_path(), r#"{"schema_version":1}"#).unwrap();
+        let mut state = profile.load_desktop().unwrap();
+        assert!(!state.terminal_enabled);
+        assert!(!state.gui_enabled);
+        state.terminal_enabled = true;
+        profile.save_desktop(&state).unwrap();
+        let reopened = profile.load_desktop().unwrap();
+        assert!(reopened.terminal_enabled);
+        assert!(!reopened.gui_enabled);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

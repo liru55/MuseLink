@@ -47,6 +47,8 @@ async fn real_http_preserves_encoding_and_audits_wrong_methods() {
         port: 0,
         read_only: false,
         roots: [("r".into(), root.clone())].into(),
+        terminal_enabled: false,
+        gui_enabled: false,
     };
     let paths = BridgePaths {
         config: fixture.0.join("config.json"),

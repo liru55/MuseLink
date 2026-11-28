@@ -16,6 +16,14 @@ pub struct BridgeConfig {
     pub read_only: bool,
     #[serde(default)]
     pub roots: BTreeMap<String, PathBuf>,
+    /// Interactive terminal sessions over /agent/v1 (docs/term-gui-design.md).
+    /// Defaults to off; enabling is a local-UI-only action.
+    #[serde(default)]
+    pub terminal_enabled: bool,
+    /// GUI operation sessions over /agent/v1 (docs/term-gui-design.md).
+    /// Defaults to off; enabling is a local-UI-only action.
+    #[serde(default)]
+    pub gui_enabled: bool,
 }
 
 fn default_port() -> u16 {
@@ -31,6 +39,8 @@ impl Default for BridgeConfig {
             port: DEFAULT_PORT,
             read_only: true,
             roots: BTreeMap::new(),
+            terminal_enabled: false,
+            gui_enabled: false,
         }
     }
 }
@@ -159,6 +169,27 @@ mod tests {
         assert_eq!(value["future_option"]["enabled"], true);
         assert_eq!(value["read_only"], true);
         assert!(!std::fs::read(&path).unwrap().starts_with(&[239, 187, 191]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn term_gui_toggles_default_off_and_survive_save_reload() {
+        let dir =
+            std::env::temp_dir().join(format!("muse-config-{}", crate::core::token::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        // A legacy config without the new fields must load with both off.
+        let input = serde_json::json!({"roots":{"r":dir}});
+        std::fs::write(&path, input.to_string()).unwrap();
+        let mut cfg = BridgeConfig::load_from(&path).unwrap();
+        assert!(!cfg.terminal_enabled);
+        assert!(!cfg.gui_enabled);
+        cfg.terminal_enabled = true;
+        cfg.gui_enabled = true;
+        cfg.save_to(&path).unwrap();
+        let reloaded = BridgeConfig::load_from(&path).unwrap();
+        assert!(reloaded.terminal_enabled);
+        assert!(reloaded.gui_enabled);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

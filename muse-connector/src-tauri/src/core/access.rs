@@ -643,6 +643,8 @@ mod tests {
             port: 18790,
             read_only: true,
             roots: BTreeMap::from([("selected".into(), PathBuf::from("selected"))]),
+            terminal_enabled: false,
+            gui_enabled: false,
         };
         let policy = AccessPolicy::from_legacy(&config);
         assert_eq!(policy.mode, ScopeMode::Folders);

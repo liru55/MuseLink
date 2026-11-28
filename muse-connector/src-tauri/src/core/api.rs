@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
@@ -182,6 +182,10 @@ struct Inner {
     control_jobs: Arc<Semaphore>,
     access: std::sync::OnceLock<Arc<AccessRuntime>>,
     exec: std::sync::OnceLock<Arc<ExecRuntime>>,
+    /// Local opt-in for the terminal endpoints (docs/term-gui-design.md).
+    /// Mirrors DesktopState::terminal_enabled; false until the service
+    /// layer applies the saved local setting.
+    term_enabled: AtomicBool,
     device_names: std::sync::OnceLock<std::sync::Weak<crate::service::ServiceController>>,
 }
 
@@ -215,6 +219,7 @@ impl ApiState {
                     control_jobs: Arc::new(Semaphore::new(4)),
                     access: std::sync::OnceLock::new(),
                     exec: std::sync::OnceLock::new(),
+                    term_enabled: AtomicBool::new(false),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -248,6 +253,7 @@ impl ApiState {
                     control_jobs: Arc::new(Semaphore::new(4)),
                     access: std::sync::OnceLock::new(),
                     exec: std::sync::OnceLock::new(),
+                    term_enabled: AtomicBool::new(false),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -287,6 +293,15 @@ impl ApiState {
     }
     pub(crate) fn attach_exec(&self, exec: Arc<ExecRuntime>) {
         let _ = self.inner.exec.set(exec);
+    }
+    /// Applies the locally saved terminal opt-in (DesktopState). Only the
+    /// service layer calls this, from local state; there is no API route
+    /// that can turn the terminal on.
+    pub(crate) fn set_terminal_enabled(&self, enabled: bool) {
+        self.inner.term_enabled.store(enabled, Ordering::Relaxed);
+    }
+    pub(crate) fn terminal_enabled(&self) -> bool {
+        self.inner.term_enabled.load(Ordering::Relaxed)
     }
     pub(crate) fn attach_device_names(
         &self,
@@ -602,6 +617,13 @@ pub fn router(state: ApiState) -> Router {
         .route("/exec", post(agent_exec_submit))
         .route("/exec/{job_id}", get(agent_exec_status))
         .route("/exec/{job_id}/cancel", post(agent_exec_cancel))
+        .route("/term/sessions", post(agent_term_create))
+        .route(
+            "/term/sessions/{id}",
+            get(agent_term_output).delete(agent_term_close),
+        )
+        .route("/term/sessions/{id}/input", post(agent_term_input))
+        .route("/term/sessions/{id}/resize", post(agent_term_resize))
         .route("/device-name/confirm", post(confirm_device_name))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
@@ -1297,6 +1319,127 @@ async fn agent_exec_cancel(
     .await
 }
 
+// ---------- terminal (scaffold; session engine lands in phase 1b) ----------
+//
+// Routes exist so the contract in docs/term-gui-design.md is testable, but
+// no ConPTY session is started yet: while the local opt-in is off every
+// endpoint answers 403 `term_disabled` (same shape as `exec_disabled`),
+// and while it is on they answer 501 `term_not_implemented`.
+
+fn term_stub_response(state: &ApiState, parts: &axum::http::request::Parts) -> Response {
+    if state.terminal_enabled() {
+        respond(
+            state,
+            parts,
+            501,
+            json!({"error": "term_not_implemented", "message": "terminal sessions are not implemented yet"}),
+            true,
+            None,
+            None,
+            None,
+        )
+    } else {
+        respond(
+            state,
+            parts,
+            403,
+            json!({"error": "term_disabled", "message": "terminal is disabled"}),
+            true,
+            None,
+            None,
+            None,
+        )
+    }
+}
+
+async fn agent_term_create(State(state): State<ApiState>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    if let Err(response) = post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await
+    {
+        return response;
+    }
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = reject_changed_credential(&state, &parts) {
+            return response;
+        }
+        term_stub_response(&state, &parts)
+    })
+    .await
+}
+
+async fn agent_term_output(
+    State(state): State<ApiState>,
+    AxumPath(_id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = get_auth_failure(&state, &parts) {
+            return response;
+        }
+        term_stub_response(&state, &parts)
+    })
+    .await
+}
+
+async fn agent_term_input(
+    State(state): State<ApiState>,
+    AxumPath(_id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    if let Err(response) = post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await
+    {
+        return response;
+    }
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = reject_changed_credential(&state, &parts) {
+            return response;
+        }
+        term_stub_response(&state, &parts)
+    })
+    .await
+}
+
+async fn agent_term_resize(
+    State(state): State<ApiState>,
+    AxumPath(_id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    if let Err(response) = post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await
+    {
+        return response;
+    }
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = reject_changed_credential(&state, &parts) {
+            return response;
+        }
+        term_stub_response(&state, &parts)
+    })
+    .await
+}
+
+async fn agent_term_close(
+    State(state): State<ApiState>,
+    AxumPath(_id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = get_auth_failure(&state, &parts) {
+            return response;
+        }
+        term_stub_response(&state, &parts)
+    })
+    .await
+}
+
 async fn confirm_device_name(State(state): State<ApiState>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let body = match post_gate_limited(&state, &parts, body, 512).await {
@@ -1874,6 +2017,8 @@ mod tests {
             port: 0,
             read_only,
             roots,
+            terminal_enabled: false,
+            gui_enabled: false,
         };
         let paths = BridgePaths {
             config: dir.join("config.json"),
@@ -1927,6 +2072,69 @@ mod tests {
             max_read: MAX_READ_BYTES,
             max_write: MAX_WRITE_BYTES,
             list_max: LIST_MAX_ENTRIES,
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_term_endpoints_follow_terminal_toggle() {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use crate::profile::{ProfileKind, RuntimeProfile};
+
+        let e = setup(false, default_opts());
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: e.root.parent().unwrap().join("agent-term"),
+            onboarding_qa: false,
+        };
+        let fixture = profile.home.join("files");
+        std::fs::create_dir_all(&fixture).unwrap();
+        let (access, error) = AccessRuntime::open(&profile);
+        assert!(error.is_none());
+        e.state.attach_access(access.clone());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Full,
+            roots: [("fixture".into(), fixture.clone())].into(),
+            search: GrantScope::AllLocal,
+            read: GrantScope::Folders,
+            ..Default::default()
+        };
+        access.validate(&policy).unwrap();
+        access.save(policy, false).unwrap();
+        access
+            .issue_agent_token(|key| e.state.audit().protect_secret(key))
+            .unwrap();
+        let agent_token = access.agent_token().unwrap();
+        let auth = Some(agent_token.as_str());
+
+        // Unauthenticated calls are rejected before the toggle is consulted.
+        let (code, _, _) = call(&e.app, "POST", "/agent/v1/term/sessions", None, "{}").await;
+        assert_eq!(code, 401);
+
+        // Toggle off (the default): every term endpoint answers term_disabled.
+        for (method, uri) in [
+            ("POST", "/agent/v1/term/sessions"),
+            ("GET", "/agent/v1/term/sessions/s1?since_seq=0"),
+            ("POST", "/agent/v1/term/sessions/s1/input"),
+            ("POST", "/agent/v1/term/sessions/s1/resize"),
+            ("DELETE", "/agent/v1/term/sessions/s1"),
+        ] {
+            let (code, body, _) = call(&e.app, method, uri, auth, "{}").await;
+            assert_eq!(code, 403, "{method} {uri}");
+            assert_eq!(body["error"], "term_disabled", "{method} {uri}");
+        }
+
+        // Toggle on: the scaffold answers 501 until the ConPTY engine lands.
+        e.state.set_terminal_enabled(true);
+        for (method, uri) in [
+            ("POST", "/agent/v1/term/sessions"),
+            ("GET", "/agent/v1/term/sessions/s1?since_seq=0"),
+            ("POST", "/agent/v1/term/sessions/s1/input"),
+            ("POST", "/agent/v1/term/sessions/s1/resize"),
+            ("DELETE", "/agent/v1/term/sessions/s1"),
+        ] {
+            let (code, body, _) = call(&e.app, method, uri, auth, "{}").await;
+            assert_eq!(code, 501, "{method} {uri}");
+            assert_eq!(body["error"], "term_not_implemented", "{method} {uri}");
         }
     }
 
