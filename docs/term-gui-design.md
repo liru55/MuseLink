@@ -1,6 +1,7 @@
 # ターミナル / GUI 操作拡張 設計ドキュメント
 
 状態: リル合意済み（2026-11-29）
+リリース: `v0.2.1-cocoa.4` としてリリース済み（2026-11-29、タグ先端コミット `dba4251`、Release: https://github.com/liru55/MuseLink/releases/tag/v0.2.1-cocoa.4 ）。リルの判断で実機検証はリリース後とし、ConPTY 実セッションと BlueStacks 等の GDI キャプチャの実機確認は別途必要（`docs/term-gui-verification.md` 参照）。
 対象ブランチ: `feature/term-gui`（起点: `cocoa/custom-on-v0.2.1`）
 対象: MuseLink フォーク（GitHub: liru55/MuseLink）の `/agent/v1` API 拡張
 
